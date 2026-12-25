@@ -1,0 +1,415 @@
+// Retrouve dans Discord.exe tout ce dont le coeur a besoin, sans adresse en dur.
+// Portable : utilise par le lanceur (Windows) et par les tests (Linux).
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace bp
+{
+struct Offsets
+{
+    uint32_t timestamp = 0, image_size = 0;
+    uint32_t loop_lea = 0;     // lea rsi, [table]        debut de la boucle de fin de barre
+    uint32_t loop_cmp = 0;     // cmp r13, N ; je fin
+    uint32_t loop_end = 0;     // cible du je
+    uint32_t table = 0;        // table statique { cle, longueur, type, 0 }
+    uint32_t table_count = 0;  // nombre d'entrees d'origine
+    uint32_t row_call = 0;     // appel de la fonction « tuile simple » pour notre type
+    uint32_t tile_fn = 0;
+    uint32_t text_call = 0;    // appel de la traduction du libelle
+    uint32_t text_fn = 0;
+    uint32_t draw_call = 0;    // appel de la fonction commune (icone, identifiant)
+    uint32_t draw_fn = 0;
+    uint32_t vt_lea = 0;       // lea rdi, [vtable du clic]
+    uint32_t vtable = 0;
+    uint32_t items_off = 0;    // position du pointeur de liste dans l'objet de la barre
+    uint32_t tile_tag = 0;     // type « Telecharger l'appli »
+    uint32_t default_icon = 0;
+    std::vector<std::string> icons;
+};
+
+class Locator
+{
+  public:
+    Locator(const uint8_t *file, size_t size) : f_(file), n_(size) {}
+
+    // vrai si tout a ete trouve ET recoupe ; sinon error() dit ou ca bloque
+    bool run(Offsets &o)
+    {
+        return headers(o) && loop(o) && tile(o) && row(o) && items(o) && icons(o);
+    }
+    const std::string &error() const { return err_; }
+
+  private:
+    struct Section
+    {
+        std::string name;
+        uint32_t rva, vsize, raw, rsize;
+    };
+    const uint8_t *f_;
+    size_t n_;
+    uint64_t base_ = 0;
+    std::vector<Section> sec_;
+    std::string err_;
+    uint32_t compass_ = ~0u;
+
+    bool fail(const std::string &m)
+    {
+        err_ = m;
+        return false;
+    }
+    template <class T> T file(size_t off) const
+    {
+        T v{};
+        if (off <= n_ && sizeof(T) <= n_ - off)
+            memcpy(&v, f_ + off, sizeof(T));
+        return v;
+    }
+    const Section *section(std::string_view name) const
+    {
+        for (auto &s : sec_)
+            if (s.name == name)
+                return &s;
+        return nullptr;
+    }
+    // pointeur vers n octets a cette adresse relative, ou nullptr
+    const uint8_t *at(uint64_t rva, size_t n = 1) const
+    {
+        for (auto &s : sec_)
+            if (rva >= s.rva && rva - s.rva < s.rsize && n <= s.rsize - (rva - s.rva))
+                return f_ + s.raw + (rva - s.rva);
+        return nullptr;
+    }
+    template <class T> T get(uint64_t rva) const
+    {
+        T v{};
+        if (auto p = at(rva, sizeof(T)))
+            memcpy(&v, p, sizeof(T));
+        return v;
+    }
+    std::string_view str(uint64_t va, uint64_t len) const
+    {
+        auto p = va >= base_ && len < 4096 ? at(va - base_, len) : nullptr;
+        return p ? std::string_view((const char *)p, len) : std::string_view();
+    }
+    // cible d'une instruction dont le deplacement de 32 bits est a rva+op, longueur len
+    uint32_t rel(uint32_t rva, int op, int len) const { return rva + len + get<int32_t>(rva + op); }
+
+    bool headers(Offsets &o)
+    {
+        if (file<uint16_t>(0) != 0x5a4d)
+            return fail("ce n'est pas un executable Windows");
+        uint32_t pe = file<uint32_t>(0x3c);
+        if (file<uint32_t>(pe) != 0x4550 || file<uint16_t>(pe + 24) != 0x20b)
+            return fail("en-tete PE 64 bits introuvable");
+        o.timestamp = file<uint32_t>(pe + 8);
+        o.image_size = file<uint32_t>(pe + 24 + 56);
+        base_ = file<uint64_t>(pe + 24 + 24);
+        size_t t = pe + 24 + file<uint16_t>(pe + 20);
+        for (int i = 0; i < file<uint16_t>(pe + 6); i++, t += 40)
+        {
+            Section s;
+            char name[9] = {};
+            for (int k = 0; k < 8; k++)
+                name[k] = file<char>(t + k);
+            s.name = name;
+            s.vsize = file<uint32_t>(t + 8);
+            s.rva = file<uint32_t>(t + 12);
+            s.rsize = file<uint32_t>(t + 16);
+            s.raw = file<uint32_t>(t + 20);
+            if (s.raw > n_ || s.rsize > n_ - s.raw)
+                return fail("fichier tronque");
+            s.rsize = std::min(s.rsize, s.vsize);
+            sec_.push_back(s);
+        }
+        if (!section(".text") || !section(".rdata") || !section(".pdata"))
+            return fail("sections attendues absentes");
+        return true;
+    }
+
+    // cherche une signature "48 8D ?? .." dans [from, to[ (adresses relatives) ; 0,0 = tout .text
+    std::vector<uint32_t> scan(const char *sig, uint32_t from = 0, uint32_t to = 0) const
+    {
+        std::vector<int> pat;
+        for (const char *s = sig; *s;)
+        {
+            if (*s == ' ')
+            {
+                s++;
+                continue;
+            }
+            pat.push_back(*s == '?' ? -1 : (int)strtol(std::string(s, 2).c_str(), nullptr, 16));
+            s += 2;
+        }
+        const Section *t = section(".text");
+        if (!from)
+        {
+            from = t->rva;
+            to = t->rva + t->rsize;
+        }
+        from = std::max(from, t->rva);
+        to = std::min(to, t->rva + t->rsize);
+        std::vector<uint32_t> out;
+        if (to <= from || to - from < pat.size())
+            return out;
+        // ancre : la plus longue suite d'octets fixes, cherchee en premier
+        size_t best = 0, blen = 0;
+        for (size_t i = 0; i < pat.size();)
+        {
+            size_t j = i;
+            while (j < pat.size() && pat[j] >= 0)
+                j++;
+            if (j - i > blen)
+                best = i, blen = j - i;
+            i = j + 1;
+        }
+        std::string anchor;
+        for (size_t i = 0; i < blen; i++)
+            anchor += (char)pat[best + i];
+        const uint8_t *b = f_ + t->raw + (from - t->rva), *e = b + (to - from);
+        std::boyer_moore_horspool_searcher s(anchor.begin(), anchor.end());
+        for (const char *p = (const char *)b + best, *end = (const char *)e; out.size() < 64;)
+        {
+            p = std::search(p, end, s);
+            if (p == end)
+                break;
+            const uint8_t *m = (const uint8_t *)p - best;
+            bool ok = m + pat.size() <= e;
+            for (size_t i = 0; ok && i < pat.size(); i++)
+                ok = pat[i] < 0 || m[i] == pat[i];
+            if (ok)
+                out.push_back(from + (uint32_t)(m - b));
+            p++;
+        }
+        return out;
+    }
+    // debut de la fonction qui contient cette adresse (.pdata, morceaux chaines compris)
+    uint32_t function(uint32_t rva) const
+    {
+        const Section *p = section(".pdata");
+        for (int hop = 0; hop < 32; hop++)
+        {
+            size_t lo = 0, hi = p->rsize / 12;
+            while (lo < hi)
+            {
+                size_t m = (lo + hi) / 2;
+                uint32_t b = get<uint32_t>(p->rva + m * 12);
+                if (b && b <= rva)
+                    lo = m + 1;
+                else
+                    hi = m;
+            }
+            if (!lo)
+                return 0;
+            uint32_t e = p->rva + (uint32_t)(lo - 1) * 12, b = get<uint32_t>(e), u = get<uint32_t>(e + 8);
+            if (rva >= get<uint32_t>(e + 4))
+                return 0;
+            if (!((get<uint8_t>(u) >> 3) & 4))
+                return b;
+            rva = get<uint32_t>(u + 4 + 2 * ((get<uint8_t>(u + 2) + 1) & ~1));
+        }
+        return 0;
+    }
+    static std::string count(const std::vector<uint32_t> &v) { return std::to_string(v.size()) + " correspondance(s)"; }
+
+    bool loop(Offsets &o)
+    {
+        auto m = scan("45 31 ED 48 8D 35 ?? ?? ?? ?? 41 B6 01 48 8D 9D ?? ?? ?? ?? 49 83 FD ?? 0F 84 ?? ?? ?? ?? "
+                      "4D 8B 7C 35 00 4D 8B 64 35 08");
+        std::vector<uint32_t> good;
+        for (uint32_t a : m)
+        {
+            uint32_t tab = rel(a + 3, 3, 7), n = get<uint8_t>(a + 23) / 0x20;
+            if (n < 1 || n > 3 || get<uint8_t>(a + 23) % 0x20)
+                continue;
+            bool add = false;
+            for (uint32_t i = 0; i < n; i++)
+                add |= str(get<uint64_t>(tab + i * 0x20), get<uint64_t>(tab + i * 0x20 + 8)) == "rail-add";
+            if (add)
+                good.push_back(a);
+        }
+        if (good.size() != 1)
+            return fail("fin de la barre des serveurs : " + count(good));
+        uint32_t a = good[0];
+        o.loop_lea = a + 3;
+        o.loop_cmp = a + 20;
+        o.loop_end = rel(a + 24, 2, 6);
+        o.table = rel(o.loop_lea, 3, 7);
+        o.table_count = get<uint8_t>(a + 23) / 0x20;
+        return true;
+    }
+
+    bool tile(Offsets &o)
+    {
+        // cmp eax, TYPE ; jne ; ... ; traduction de DOWNLOAD_APPS ; ... ; fonction commune
+        auto m = scan("4C 8D 05 ?? ?? ?? ?? 4C 89 47 18 48 89 5F 20 4C 89 47 28 48 89 5F 30 66 B8 ?? ?? 66 89 47 38 "
+                      "48 89 77 40 48 89 74 24 30 48 89 7C 24 28 66 89 44 24 20 48 8D 8D ?? ?? ?? ?? "
+                      "48 8D 95 ?? ?? ?? ?? 4D 89 C1 E8 ?? ?? ?? ??");
+        std::vector<uint32_t> good;
+        for (uint32_t a : m)
+            if (str(base_ + rel(a, 3, 7), 13) == "rail-download")
+                good.push_back(a);
+        if (good.size() != 1)
+            return fail("tuile Telecharger : " + count(good));
+        uint32_t a = good[0];
+        o.default_icon = get<uint16_t>(a + 25);
+        o.draw_call = a + 67;
+        o.draw_fn = rel(o.draw_call, 1, 5);
+
+        auto t = scan("48 8D 15 ?? ?? ?? ?? 48 8D BD ?? ?? ?? ?? 49 B9 ?? ?? ?? ?? ?? ?? ?? ?? 41 B8 0D 00 00 00 48 89 F9 E8 ?? ?? ?? ??",
+                      a - 0x60, a);
+        if (t.size() != 1 || str(base_ + rel(t[0], 3, 7), 13) != "DOWNLOAD_APPS")
+            return fail("libelle de la tuile : " + count(t));
+        o.text_call = t[0] + 33;
+        o.text_fn = rel(o.text_call, 1, 5);
+
+        auto c = scan("83 F8 ?? 0F 85 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ??", a - 0x90, t[0]);
+        if (c.size() != 1)
+            return fail("type de la tuile : " + count(c));
+        o.tile_tag = get<uint8_t>(c[0] + 2);
+
+        auto v = scan("48 89 02 48 8D 3D ?? ?? ?? ?? 48 89 7A 08", a, a + 0x200);
+        if (v.size() != 1)
+            return fail("clic de la tuile : " + count(v));
+        o.vt_lea = v[0] + 3;
+        o.vtable = rel(o.vt_lea, 3, 7);
+        uint64_t q[6];
+        for (int i = 0; i < 6; i++)
+            q[i] = get<uint64_t>(o.vtable + 8 * i);
+        const Section *x = section(".text");
+        for (int i : {3, 4, 5})
+            if (q[i] < base_ + x->rva || q[i] >= base_ + x->rva + x->rsize)
+                return fail("vtable du clic inattendue");
+        if (q[1] > 0x1000 || q[2] != 8 || q[4] != q[5])
+            return fail("vtable du clic inattendue");
+        // juste apres, la tuile Decouvrir : sert a verifier la numerotation des icones
+        auto d = scan("4C 8D 05 ?? ?? ?? ?? 4C 89 47 18 B8 0D 00 00 00", a, a + 0x400);
+        if (d.size() == 1 && str(base_ + rel(d[0], 3, 7), 13) == "rail-discover")
+        {
+            auto i = scan("66 B8 ?? ?? 66 89 47 38", d[0], d[0] + 0x40);
+            if (i.size() == 1)
+                compass_ = get<uint16_t>(i[0] + 2);
+        }
+        o.tile_fn = function(a);
+        return o.tile_fn ? true : fail("fonction de la tuile introuvable");
+    }
+
+    bool row(Offsets &o)
+    {
+        auto m = scan("41 C7 01 ?? 00 00 00 C6 85 ?? ?? ?? ?? 01 48 8B 85 ?? ?? ?? ?? 48 89 44 24 28 48 89 5C 24 20 "
+                      "48 8D 8D ?? ?? ?? ?? 4C 89 F2 4D 89 E8 E8 ?? ?? ?? ??");
+        std::vector<uint32_t> good;
+        for (uint32_t a : m)
+            if (get<uint8_t>(a + 3) == o.tile_tag && rel(a + 44, 1, 5) == o.tile_fn)
+                good.push_back(a);
+        if (good.size() != 1)
+            return fail("ligne de la tuile : " + count(good));
+        o.row_call = good[0] + 44;
+        return true;
+    }
+
+    bool items(Offsets &o)
+    {
+        uint32_t f = function(o.row_call);
+        auto m = scan("4C 3B 82 ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 4D 89 C5 49 89 D6 48 8B 82 ?? ?? ?? ?? 4C 89 C1 48 C1 E1 04 8B 34 08",
+                      f, f + 0x100);
+        if (!f || m.size() != 1)
+            return fail("liste des elements : " + count(m));
+        o.items_off = get<uint32_t>(m[0] + 22);
+        if (get<uint32_t>(m[0] + 3) != o.items_off + 8)
+            return fail("liste des elements : disposition inattendue");
+        return true;
+    }
+
+    bool icons(Offsets &o)
+    {
+        const Section *r = section(".rdata");
+        auto name = [&](uint32_t rva) -> std::string_view
+        {
+            uint64_t va = get<uint64_t>(rva), len = get<uint64_t>(rva + 8);
+            if (len < 11 || len > 80 || va < base_ + r->rva || va >= base_ + r->rva + r->rsize)
+                return {};
+            auto s = str(va, len);
+            if (s.size() < 11 || s.substr(0, 6) != "icons/" || s.substr(s.size() - 4) != ".svg")
+                return {};
+            return s.substr(6, s.size() - 10);
+        };
+        for (uint32_t a = r->rva; a + 48 <= r->rva + r->rsize; a += 8)
+        {
+            if (name(a).empty() || name(a + 24).empty())
+                continue;
+            std::vector<std::string> v;
+            uint32_t p = a;
+            // les variantes (« CircleCheck.secondary ») sont dans la table mais n'ont pas de numero
+            for (; !name(p).empty(); p += 24)
+                if (name(p).find('.') == std::string_view::npos)
+                    v.emplace_back(name(p));
+            // deux reperes connus : l'icone de la tuile Telecharger et celle de Decouvrir
+            if (v.size() > 300 && o.default_icon < v.size() && v[o.default_icon] == "Download" && compass_ < v.size() &&
+                v[compass_] == "Compass")
+            {
+                o.icons = std::move(v);
+                return true;
+            }
+            a = p - 8;
+        }
+        return fail("table des icones introuvable");
+    }
+};
+
+// ---- fichier d'adresses : une ligne « nom valeur », puis « icon Nom » dans l'ordre
+#define BP_FIELDS(X)                                                                                                   \
+    X(timestamp) X(image_size) X(loop_lea) X(loop_cmp) X(loop_end) X(table) X(table_count) X(row_call) X(tile_fn)      \
+    X(text_call) X(text_fn) X(draw_call) X(draw_fn) X(vt_lea) X(vtable) X(items_off) X(tile_tag) X(default_icon)
+
+inline std::string to_text(const Offsets &o)
+{
+    std::string s = "betterphoenix 1\n";
+    char b[96];
+#define X(f)                                                                                                           \
+    snprintf(b, sizeof b, #f " %x\n", o.f);                                                                            \
+    s += b;
+    BP_FIELDS(X)
+#undef X
+    for (auto &i : o.icons)
+        s += "icon " + i + "\n";
+    return s + "end\n";
+}
+inline bool from_text(const std::string &s, Offsets &o)
+{
+    if (s.rfind("betterphoenix 1\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        return false;
+    std::map<std::string, uint32_t> v;
+    o.icons.clear();
+    for (size_t p = 15; p < s.size();)
+    {
+        size_t e = s.find('\n', p), sp = s.find(' ', p);
+        if (e == std::string::npos)
+            break;
+        if (sp < e)
+        {
+            std::string k = s.substr(p, sp - p), x = s.substr(sp + 1, e - sp - 1);
+            if (k == "icon")
+                o.icons.push_back(x);
+            else
+                v[k] = (uint32_t)strtoul(x.c_str(), nullptr, 16);
+        }
+        p = e + 1;
+    }
+    bool ok = !o.icons.empty();
+#define X(f)                                                                                                           \
+    ok &= v.count(#f) == 1;                                                                                            \
+    o.f = v[#f];
+    BP_FIELDS(X)
+#undef X
+    return ok;
+}
+} // namespace bp

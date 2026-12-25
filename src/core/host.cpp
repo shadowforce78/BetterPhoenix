@@ -1,0 +1,591 @@
+#include "host.hpp"
+extern "C"
+{
+#include "../../third_party/quickjs/quickjs.h"
+}
+#include "prelude.inc" // kPreludeBytes, genere depuis prelude.js
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <sstream>
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+namespace
+{
+constexpr size_t kMemory = 64 << 20, kStack = 256 << 10, kStoreMax = 1 << 20, kFileMax = 8 << 20;
+constexpr auto kMaxRun = std::chrono::seconds(2);
+constexpr int kMaxTimers = 1000;
+
+Platform P;
+fs::path g_mods, g_data;
+std::mutex g_mutex;
+std::condition_variable g_wake;
+std::deque<uint32_t> g_clicks;
+bool g_stop;
+
+std::string utf8(const fs::path &p)
+{
+    auto u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+bool read_file(const fs::path &p, std::string &out, size_t max = kFileMax)
+{
+    std::error_code ec;
+    auto n = fs::file_size(p, ec);
+    if (ec || n > max || !fs::is_regular_file(p, ec))
+        return false;
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream s;
+    s << f.rdbuf();
+    out = s.str();
+    return f.good() || f.eof();
+}
+bool write_file(const fs::path &p, const std::string &s)
+{
+    fs::path tmp = p;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << s;
+        f.flush();
+        if (!f.good())
+            return false;
+    }
+    std::error_code ec;
+    fs::rename(tmp, p, ec); // remplace d'un coup : jamais de fichier a moitie ecrit
+    return !ec;
+}
+bool valid_id(const std::string &s)
+{
+    if (s.empty() || s.size() > 40)
+        return false;
+    for (char c : s)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || (c == '_' && &c != &s[0])))
+            return false;
+    return true;
+}
+// chemin relatif, sans remontee, et qui reste dans le dossier meme a travers un lien
+bool inside(const fs::path &dir, const std::string &rel, fs::path &out)
+{
+    if (rel.empty() || rel.find('\0') != std::string::npos || rel.find(':') != std::string::npos ||
+        rel.find('\\') != std::string::npos)
+        return false;
+    fs::path r(std::u8string(rel.begin(), rel.end()));
+    if (r.is_absolute() || r.has_root_path())
+        return false;
+    for (const auto &part : r)
+        if (part == "..")
+            return false;
+    std::error_code ec;
+    fs::path root = fs::weakly_canonical(dir, ec), full = fs::weakly_canonical(dir / r, ec);
+    if (ec)
+        return false;
+    auto [a, b] = std::mismatch(root.begin(), root.end(), full.begin(), full.end());
+    if (a != root.end())
+        return false;
+    out = full;
+    return true;
+}
+
+struct Mod
+{
+    std::string id;
+    fs::path dir;
+    JSRuntime *rt = nullptr;
+    JSContext *ctx = nullptr;
+    JSValue api = JS_UNDEFINED;
+    std::set<uint32_t> buttons;
+    std::map<int, Clock::time_point> timers;
+    std::vector<std::pair<JSValue, JSValue>> rejected; // promesses rejetees que personne n'a encore traitees
+    Clock::time_point deadline;
+    bool dead = false; // arrete apres un depassement de temps
+
+    void log(const char *level, const std::string &s) { P.log("[" + id + "] " + level + " : " + s); }
+};
+
+Mod &mod(JSContext *c) { return *(Mod *)JS_GetContextOpaque(c); }
+std::string to_str(JSContext *c, JSValueConst v)
+{
+    size_t n = 0;
+    const char *s = JS_ToCStringLen(c, &n, v);
+    std::string r = s ? std::string(s, n) : "";
+    if (s)
+        JS_FreeCString(c, s);
+    else
+        JS_FreeValue(c, JS_GetException(c));
+    return r;
+}
+std::string error_text(JSContext *c, JSValueConst e)
+{
+    std::string s = to_str(c, e);
+    if (JS_IsError(e))
+    {
+        JSValue st = JS_GetPropertyStr(c, e, "stack");
+        if (JS_IsString(st))
+            s += "\n" + to_str(c, st);
+        JS_FreeValue(c, st);
+    }
+    while (!s.empty() && s.back() == '\n')
+        s.pop_back();
+    return s;
+}
+void report(Mod &m)
+{
+    JSValue e = JS_GetException(m.ctx);
+    if (!m.dead)
+        m.log("erreur", error_text(m.ctx, e));
+    JS_FreeValue(m.ctx, e);
+}
+
+// ---- fonctions natives visibles par le prelude
+#define NATIVE(name) JSValue name(JSContext *c, JSValueConst, int, [[maybe_unused]] JSValueConst *a)
+
+NATIVE(n_log)
+{
+    mod(c).log(to_str(c, a[0]).c_str(), to_str(c, a[1]).substr(0, 4000));
+    return JS_UNDEFINED;
+}
+bool button_args(JSContext *c, JSValueConst label, JSValueConst icon, std::string &l, uint16_t &i)
+{
+    l = to_str(c, label);
+    std::string name = to_str(c, icon);
+    if (l.empty() || l.size() > 100)
+        return JS_ThrowRangeError(c, "le libelle doit faire entre 1 et 100 octets"), false;
+    for (size_t k = 0; k < P.icons.size(); k++)
+        if (P.icons[k] == name)
+            return i = (uint16_t)k, true;
+    return JS_ThrowRangeError(c, "icone inconnue : %s (voir phoenix.ui.icons)", name.c_str()), false;
+}
+NATIVE(n_add)
+{
+    std::string l;
+    uint16_t i;
+    if (!button_args(c, a[0], a[1], l, i))
+        return JS_EXCEPTION;
+    uint32_t b = P.add_button(l, i);
+    if (!b)
+        return JS_ThrowRangeError(c, "plus de place dans la barre (32 boutons au total)");
+    mod(c).buttons.insert(b);
+    return JS_NewUint32(c, b);
+}
+NATIVE(n_update)
+{
+    std::string l;
+    uint16_t i;
+    uint32_t b = 0;
+    JS_ToUint32(c, &b, a[0]);
+    if (!button_args(c, a[1], a[2], l, i))
+        return JS_EXCEPTION;
+    if (!mod(c).buttons.count(b) || !P.update_button(b, l, i))
+        return JS_ThrowInternalError(c, "bouton introuvable");
+    return JS_UNDEFINED;
+}
+NATIVE(n_remove)
+{
+    uint32_t b = 0;
+    JS_ToUint32(c, &b, a[0]);
+    if (mod(c).buttons.erase(b))
+        P.remove_button(b);
+    return JS_UNDEFINED;
+}
+NATIVE(n_rain)
+{
+    int count = 0, size = 0;
+    JS_ToInt32(c, &count, a[1]);
+    JS_ToInt32(c, &size, a[2]);
+    fs::path p;
+    std::string name = to_str(c, a[0]);
+    std::error_code ec;
+    if (!inside(mod(c).dir, name, p) || !fs::is_regular_file(p, ec))
+        return JS_ThrowReferenceError(c, "image introuvable dans le dossier du mod : %s", name.c_str());
+    P.rain(p, std::clamp(count, 1, 400), std::clamp(size, 8, 256));
+    return JS_UNDEFINED;
+}
+NATIVE(n_set_timer)
+{
+    int id = 0;
+    double ms = 0;
+    JS_ToInt32(c, &id, a[0]);
+    JS_ToFloat64(c, &ms, a[1]);
+    Mod &m = mod(c);
+    if (m.timers.size() >= kMaxTimers)
+        return JS_ThrowRangeError(c, "trop de minuteries");
+    ms = ms >= 0 && ms < 2e9 ? ms : 2e9;
+    m.timers[id] = Clock::now() + std::chrono::microseconds((int64_t)(ms * 1000));
+    return JS_UNDEFINED;
+}
+NATIVE(n_clear_timer)
+{
+    int id = 0;
+    JS_ToInt32(c, &id, a[0]);
+    mod(c).timers.erase(id);
+    return JS_UNDEFINED;
+}
+NATIVE(n_read_store)
+{
+    std::string s;
+    read_file(g_data / (mod(c).id + ".json"), s, kStoreMax);
+    return JS_NewStringLen(c, s.data(), s.size());
+}
+NATIVE(n_write_store)
+{
+    std::string s = to_str(c, a[0]);
+    if (s.size() > kStoreMax)
+        return JS_ThrowRangeError(c, "stockage limite a 1 Mo par mod");
+    if (!write_file(g_data / (mod(c).id + ".json"), s))
+        return JS_ThrowInternalError(c, "ecriture impossible");
+    return JS_UNDEFINED;
+}
+
+// ---- modules : seulement des fichiers du dossier du mod
+char *normalize(JSContext *c, const char *from, const char *name, void *)
+{
+    std::string n = name;
+    fs::path p;
+    if (n.rfind("./", 0) != 0 && n.rfind("../", 0) != 0)
+        return JS_ThrowReferenceError(c, "import refuse : %s (seulement ./fichier.js)", name), nullptr;
+    std::string r = utf8((fs::path(from).parent_path() / n).lexically_normal().generic_string());
+    if (!inside(mod(c).dir, r, p))
+        return JS_ThrowReferenceError(c, "import hors du dossier du mod : %s", name), nullptr;
+    return js_strdup(c, r.c_str());
+}
+JSModuleDef *load_module(JSContext *c, const char *name, void *)
+{
+    std::string s;
+    fs::path p;
+    if (!inside(mod(c).dir, name, p) || !read_file(p, s))
+        return JS_ThrowReferenceError(c, "module introuvable : %s", name), nullptr;
+    JSValue f = JS_Eval(c, s.c_str(), s.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(f))
+        return nullptr;
+    auto *m = (JSModuleDef *)JS_VALUE_GET_PTR(f);
+    JS_FreeValue(c, f);
+    return m;
+}
+void rejection(JSContext *c, JSValueConst promise, JSValueConst reason, bool handled, void *)
+{
+    auto &v = mod(c).rejected;
+    if (!handled)
+        return v.push_back({JS_DupValue(c, promise), JS_DupValue(c, reason)});
+    for (size_t i = 0; i < v.size(); i++)
+        if (JS_IsStrictEqual(c, v[i].first, promise))
+        {
+            JS_FreeValue(c, v[i].first);
+            JS_FreeValue(c, v[i].second);
+            v.erase(v.begin() + (long)i);
+            return;
+        }
+}
+int interrupt(JSContext *, void *p)
+{
+    Mod &m = *(Mod *)p;
+    if (Clock::now() < m.deadline)
+        return 0;
+    m.dead = true;
+    return 1;
+}
+
+void unload(Mod &m)
+{
+    for (uint32_t b : m.buttons)
+        P.remove_button(b);
+    m.buttons.clear();
+    m.timers.clear();
+    if (m.ctx)
+    {
+        for (auto &r : m.rejected)
+        {
+            JS_FreeValue(m.ctx, r.first);
+            JS_FreeValue(m.ctx, r.second);
+        }
+        JS_FreeValue(m.ctx, m.api);
+        JS_FreeContext(m.ctx);
+    }
+    if (m.rt)
+        JS_FreeRuntime(m.rt);
+    m.rejected.clear();
+    m.ctx = nullptr, m.rt = nullptr, m.api = JS_UNDEFINED;
+}
+// apres chaque passage dans le mod : promesses en attente, erreurs, arret si bloque. Faux si r est un echec.
+bool settle(Mod &m, JSValue r)
+{
+    bool ok = !JS_IsException(r);
+    if (!ok)
+        report(m);
+    JSContext *c;
+    for (int e = 1; e > 0 && !m.dead;)
+        if ((e = JS_ExecutePendingJob(m.rt, &c)) < 0)
+            report(m);
+    if (m.dead)
+    {
+        m.log("erreur", "bloque depuis plus de 2 secondes, mod arrete");
+        JS_FreeValue(m.ctx, r);
+        unload(m);
+        return false;
+    }
+    if (ok && JS_IsPromise(r) && JS_PromiseState(m.ctx, r) == JS_PROMISE_REJECTED)
+        ok = false;
+    std::string last; // une meme erreur peut rejeter plusieurs promesses d'affilee
+    for (auto &x : m.rejected)
+    {
+        std::string t = error_text(m.ctx, x.second);
+        if (t != last)
+            m.log("erreur", t);
+        last = t;
+        JS_FreeValue(m.ctx, x.first);
+        JS_FreeValue(m.ctx, x.second);
+    }
+    m.rejected.clear();
+    JS_FreeValue(m.ctx, r);
+    return ok;
+}
+void call(Mod &m, const char *what, uint32_t id)
+{
+    if (!m.ctx)
+        return;
+    m.deadline = Clock::now() + kMaxRun;
+    JSValue f = JS_GetPropertyStr(m.ctx, m.api, what), arg = JS_NewUint32(m.ctx, id);
+    JSValue r = JS_Call(m.ctx, f, JS_UNDEFINED, 1, &arg);
+    JS_FreeValue(m.ctx, f);
+    settle(m, r);
+}
+
+bool load(Mod &m)
+{
+    std::string manifest, code;
+    if (!read_file(m.dir / "mod.json", manifest))
+        return m.log("erreur", "mod.json absent ou illisible"), false;
+    m.rt = JS_NewRuntime();
+    if (!m.rt)
+        return false;
+    JS_SetMemoryLimit(m.rt, kMemory);
+    JS_SetMaxStackSize(m.rt, kStack);
+    JS_SetInterruptHandler(m.rt, interrupt, &m);
+    JS_SetModuleLoaderFunc(m.rt, normalize, load_module, nullptr);
+    JS_SetHostPromiseRejectionTracker(m.rt, rejection, nullptr);
+    m.ctx = JS_NewContext(m.rt);
+    if (!m.ctx)
+        return unload(m), false;
+    JSContext *c = m.ctx;
+    JS_SetContextOpaque(c, &m);
+    m.deadline = Clock::now() + kMaxRun;
+
+    JSValue info = JS_ParseJSON(c, manifest.c_str(), manifest.size(), "mod.json");
+    if (!JS_IsObject(info))
+    {
+        if (JS_IsException(info))
+            report(m);
+        else
+            m.log("erreur", "mod.json doit contenir un objet");
+        JS_FreeValue(c, info);
+        return unload(m), false;
+    }
+    auto field = [&](const char *k)
+    {
+        JSValue v = JS_GetPropertyStr(c, info, k);
+        std::string s = JS_IsUndefined(v) ? "" : to_str(c, v);
+        JS_FreeValue(c, v);
+        return s;
+    };
+    std::string api = field("api"), main = field("main"), name = field("name"), version = field("version");
+    if (main.empty())
+        main = "index.js";
+    fs::path entry;
+    if (api != "1" || !inside(m.dir, main, entry) || !read_file(entry, code))
+    {
+        m.log("erreur", api != "1" ? "\"api\": 1 attendu dans mod.json" : "fichier principal introuvable : " + main);
+        JS_FreeValue(c, info);
+        return unload(m), false;
+    }
+
+    static const struct
+    {
+        const char *name;
+        JSCFunction *fn;
+        int args;
+    } natives[] = {{"log", n_log, 2},           {"addButton", n_add, 2},     {"updateButton", n_update, 3},
+                   {"removeButton", n_remove, 1}, {"rain", n_rain, 3},         {"setTimer", n_set_timer, 2},
+                   {"clearTimer", n_clear_timer, 1}, {"readStore", n_read_store, 0}, {"writeStore", n_write_store, 1}};
+    JSValue N = JS_NewObject(c), I = JS_NewObject(c), icons = JS_NewArray(c);
+    for (auto &f : natives)
+        JS_SetPropertyStr(c, N, f.name, JS_NewCFunction(c, f.fn, f.name, f.args));
+    for (size_t i = 0; i < P.icons.size(); i++)
+        JS_SetPropertyUint32(c, icons, (uint32_t)i, JS_NewString(c, P.icons[i].c_str()));
+    JS_SetPropertyStr(c, info, "id", JS_NewString(c, m.id.c_str()));
+    JS_SetPropertyStr(c, I, "mod", info);
+    JS_SetPropertyStr(c, I, "icons", icons);
+    JS_SetPropertyStr(c, I, "discord", JS_NewString(c, P.discord_version.c_str()));
+    JSValue f = JS_Eval(c, (const char *)kPreludeBytes, sizeof kPreludeBytes - 1, "phoenix", JS_EVAL_TYPE_GLOBAL);
+    JSValue args[2] = {N, I};
+    m.api = JS_IsException(f) ? JS_EXCEPTION : JS_Call(c, f, JS_UNDEFINED, 2, args);
+    JS_FreeValue(c, f);
+    JS_FreeValue(c, N);
+    JS_FreeValue(c, I);
+    if (JS_IsException(m.api))
+    {
+        m.api = JS_UNDEFINED;
+        return report(m), unload(m), false;
+    }
+    if (!settle(m, JS_Eval(c, code.c_str(), code.size(), main.c_str(), JS_EVAL_TYPE_MODULE)))
+        unload(m); // un mod qui echoue au demarrage ne reste pas a moitie charge
+    if (m.ctx)
+        P.log("[" + m.id + "] charge" + (name.empty() ? "" : " : " + name) + (version.empty() ? "" : " " + version));
+    return m.ctx != nullptr;
+}
+
+// empreinte d'un dossier : change des qu'un fichier est ajoute, retire ou modifie
+uint64_t fingerprint(const fs::path &dir)
+{
+    uint64_t h = 1469598103934665603ull;
+    std::error_code ec;
+    int n = 0;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end && n < 2000; it.increment(ec), n++)
+        if (it->is_regular_file(ec))
+        {
+            uint64_t x = std::hash<std::string>()(utf8(it->path())) ^ (uint64_t)it->file_size(ec) * 31 ^
+                         (uint64_t)it->last_write_time(ec).time_since_epoch().count();
+            h += x * 1099511628211ull ^ (x >> 29); // independant de l'ordre de parcours
+        }
+    return h;
+}
+
+struct Slot
+{
+    std::unique_ptr<Mod> mod;
+    uint64_t print = 0, seen = 0;
+};
+std::map<std::string, Slot> g_slots;
+
+void refresh(bool first)
+{
+    std::set<std::string> present;
+    std::error_code ec;
+    for (fs::directory_iterator it(g_mods, ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::string id = utf8(it->path().filename());
+        if (!it->is_directory(ec) || id[0] == '_' || id[0] == '.')
+            continue;
+        uint64_t p = fingerprint(it->path());
+        bool known = g_slots.count(id);
+        Slot &s = g_slots[id];
+        present.insert(id);
+        if (known && p == s.print)
+            continue;
+        // attendre que le dossier ne bouge plus entre deux passages : un editeur ecrit parfois en plusieurs fois
+        if (!first && p != s.seen)
+        {
+            s.seen = p;
+            continue;
+        }
+        if (s.mod)
+        {
+            unload(*s.mod);
+            P.log("[" + id + "] rechargement");
+        }
+        s.print = s.seen = p;
+        s.mod = std::make_unique<Mod>();
+        s.mod->id = id;
+        s.mod->dir = it->path();
+        if (!valid_id(id))
+            s.mod->log("erreur", "nom de dossier invalide (minuscules, chiffres, - et _)");
+        else
+            load(*s.mod);
+    }
+    for (auto it = g_slots.begin(); it != g_slots.end();)
+        if (present.count(it->first))
+            ++it;
+        else
+        {
+            if (it->second.mod)
+            {
+                unload(*it->second.mod);
+                P.log("[" + it->first + "] retire");
+            }
+            it = g_slots.erase(it);
+        }
+}
+} // namespace
+
+void host_run(const fs::path &mods, const fs::path &data, Platform platform, const std::function<void()> &on_ready)
+{
+    P = std::move(platform);
+    g_mods = mods, g_data = data;
+    std::error_code ec;
+    fs::create_directories(mods, ec);
+    fs::create_directories(data, ec);
+    refresh(true);
+    on_ready();
+    auto next_scan = Clock::now() + std::chrono::seconds(1);
+    for (;;)
+    {
+        auto until = next_scan;
+        for (auto &[id, s] : g_slots)
+            if (s.mod)
+                for (auto &t : s.mod->timers)
+                    until = std::min(until, t.second);
+        std::deque<uint32_t> clicks;
+        {
+            std::unique_lock l(g_mutex);
+            g_wake.wait_until(l, until, [] { return g_stop || !g_clicks.empty(); });
+            if (g_stop)
+                break;
+            clicks.swap(g_clicks);
+        }
+        for (uint32_t b : clicks)
+            for (auto &[id, s] : g_slots)
+                if (s.mod && s.mod->buttons.count(b))
+                {
+                    call(*s.mod, "click", b);
+                    break;
+                }
+        auto now = Clock::now();
+        for (auto &[id, s] : g_slots)
+        {
+            if (!s.mod)
+                continue;
+            std::vector<std::pair<Clock::time_point, int>> due;
+            for (auto &t : s.mod->timers)
+                if (t.second <= now)
+                    due.push_back({t.second, t.first});
+            std::sort(due.begin(), due.end());
+            for (auto &d : due)
+                if (s.mod->timers.erase(d.second))
+                    call(*s.mod, "timer", (uint32_t)d.second);
+        }
+        if (now >= next_scan)
+        {
+            refresh(false);
+            next_scan = Clock::now() + std::chrono::seconds(1);
+        }
+    }
+    for (auto &[id, s] : g_slots)
+        if (s.mod)
+            unload(*s.mod);
+    g_slots.clear();
+}
+void host_click(uint32_t button)
+{
+    {
+        std::lock_guard l(g_mutex);
+        if (g_clicks.size() < 256)
+            g_clicks.push_back(button);
+    }
+    g_wake.notify_one();
+}
+void host_stop()
+{
+    {
+        std::lock_guard l(g_mutex);
+        g_stop = true;
+    }
+    g_wake.notify_one();
+}

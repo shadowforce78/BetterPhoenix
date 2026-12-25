@@ -1,0 +1,93 @@
+# BetterPhoenix
+
+A mod loader for **Discord Phoenix**, the native Rust desktop client. The core is written in C++, mods are written in
+JavaScript.
+
+BetterDiscord and Vencord patch the web page inside the Electron client. Phoenix has no web page: its interface is
+drawn on the GPU by native code. BetterPhoenix patches that code in memory and gives mods a small, stable API.
+
+> [!WARNING]
+> Modifying the client is against Discord's Terms of Service and may get an account banned. BetterPhoenix is not
+> affiliated with Discord. Quit the modded Discord before starting a game protected by an anti-cheat.
+
+## Install
+
+Windows 10 or later, 64-bit.
+
+1. Download the latest zip from the Releases page and extract it anywhere.
+2. Open Discord.
+3. Run `BetterPhoenix.exe`. Buttons added by mods appear at the very bottom of the server list.
+
+Nothing on disk is changed in Discord's folder. Restarting Discord removes everything, so run `BetterPhoenix.exe` again
+after a restart, or keep it running in the background:
+
+| Command | What it does |
+|---|---|
+| `BetterPhoenix.exe` | installs into the running Discord, or waits for it to open |
+| `BetterPhoenix.exe --watch` | stays open and reinstalls every time Discord starts |
+| `BetterPhoenix.exe --check` | only tells whether the installed Discord version is supported |
+
+The executable is not signed, so Windows or an antivirus may show a warning.
+
+## Mods
+
+Each folder in `mods/` is a mod. Rename a folder so that it starts with `_` to disable it. The included `saumons` mod
+makes salmon rain over Discord, and is a good example to start from.
+
+To write your own, read **[Writing mods](docs/writing-mods.md)**. The short version:
+
+```js
+phoenix.ui.addServerButton({
+    label: 'Say hello',
+    icon: 'Star',
+    onClick() { console.log('Hello!'); },
+});
+```
+
+## Troubleshooting
+
+Look at `betterphoenix.log`, next to the executable. It is cleared each time Discord is modded.
+
+- **The version is not supported**: Discord was updated and its code changed too much. Nothing was installed. Please
+  open an issue with the full output of `BetterPhoenix.exe --check`.
+- **A button is missing**: switch to another server so that Discord redraws the list, then check the log for errors.
+- **Discord crashes**: restart it, it comes back unmodified. Disable your mods one by one to find the cause.
+
+The program's messages and its log are currently in French.
+
+## Build
+
+You need Python 3.9 or later. Zig is the only other tool, and pip installs it:
+
+```
+pip install ziglang
+python tools/build.py
+```
+
+On Windows, `build.bat` does the same. Quit Discord first if it is modded, because the DLL is locked while it runs. The
+build also works from Linux.
+
+| Command | What it does |
+|---|---|
+| `python tools/build.py --test` | runs the mod engine tests, without Discord |
+| `python tools/build.py --package 1.0.0` | builds, then creates the release zip in `dist/` |
+
+GitHub Actions tests and builds every push to `main` or `master` and every pull request; the zip is attached to the
+run. To publish a release, push a tag:
+
+```
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+A tag with a suffix, such as `v1.0.0-beta.1`, is published as a pre-release.
+
+## How it works
+
+See **[Internals](docs/internals.md)** for the reverse engineering method, the patches, and what to do when a Discord
+update breaks something.
+
+## Licences
+
+BetterPhoenix embeds [QuickJS-ng](https://github.com/quickjs-ng/quickjs), under the MIT licence
+(`third_party/quickjs/LICENSE`).

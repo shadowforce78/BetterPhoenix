@@ -1,0 +1,8 @@
+{
+  "name": "Les saumons !",
+  "version": "1.0.0",
+  "author": "SaumonDeLuxe",
+  "description": "Un bouton qui fait pleuvoir des saumons sur Discord.",
+  "api": 1,
+  "main": "index.js"
+}
