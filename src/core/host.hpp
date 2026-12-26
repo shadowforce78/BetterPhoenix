@@ -6,6 +6,13 @@
 #include <string>
 #include <vector>
 
+struct ModInfo
+{
+    std::string id, name, version, author;
+    bool running = false;
+    bool operator==(const ModInfo &) const = default;
+};
+
 struct Platform
 {
     std::function<void(const std::string &)> log;
@@ -13,6 +20,7 @@ struct Platform
     std::function<bool(uint32_t, const std::string &label, uint16_t icon)> update_button;
     std::function<void(uint32_t)> remove_button;
     std::function<void(const std::filesystem::path &image, int count, int size)> rain;
+    std::function<void(const std::vector<ModInfo> &)> mods_changed; // optional, called on the mod thread
     std::vector<std::string> icons;
     std::string discord_version;
 };

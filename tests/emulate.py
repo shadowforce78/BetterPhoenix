@@ -103,12 +103,15 @@ def run_row(slot):
 orig = run_list(); native = run_row(0); vt0 = B + O["vtable"]
 print("sans mod :", orig[0], "|", native["label"], native["icon"])
 assert orig == (["rail-add", "rail-discover"], [(13, 0, 0, 0), (14, 0, 0, 0)]) and native["vt"] == vt0
-names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table_count row_call tile_fn text_call text_fn draw_call draw_fn vt_lea vtable items_off tile_tag default_icon".split()]
+old = {n: bytes(mu.mem_read(B + O[n], 18)) for n in O if n.startswith("page_")}
+names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table_count row_call tile_fn text_call text_fn draw_call draw_fn vt_lea vtable items_off tile_tag default_icon page_sec_lea1 page_sec_lea2 page_sec_lea3 page_sections page_section_count page_icon_lea "
+         "page_icons page_count page_label page_label_tail page_filter page_call page_loc page_any page_text page_child page_flex page_col page_gap".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(1024)
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
-call(E["t_setup"], v, B, cave, stubs, P)
-for i in range(6):
-    b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:16], b[16:26]
+puzzle = alloc(4); mu.mem_write(puzzle, struct.pack("<I", icons.index("PuzzlePiece")))
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons)) & 0xffffffff; assert count == (13 if O["page_call"] else 6)
+for i in range(count):
+    b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
 mu.ctl_flush_tb()
 assert run_list() == orig; n2 = run_row(0); assert n2 == native, (n2, native); print("mod sans bouton : rien ne change")
@@ -127,3 +130,52 @@ assert run_row(0) == native
 ids = [add("n%d" % i, "Star") for i in range(40)]; assert sum(1 for i in ids if i & 0xffffffff) == 31; k4, it4 = run_list(); assert len(k4) == len(set(k4)) == 34
 assert all(run_row(x[1])["id"] == key for x, key in zip(it4[2:], k4[2:]))
 print("mise a jour, retrait, 32 boutons au maximum : OK")
+
+# ---- settings tab
+if not O["page_call"]: print("no settings tab for this version"); sys.exit()
+def step(rva, n, **regs):
+    for r, x in regs.items(): mu.reg_write(globals()["UC_X86_REG_" + r.upper()], x)
+    mu.emu_start(B + rva, 0, count=n)
+last = (O["page_section_count"] - 1) * 0x40
+def pages(table, i): return list(mu.mem_read(q(table + i * 0x40 + 0x30), q(table + i * 0x40 + 0x38)))
+native_table = B + O["page_sections"]
+step(O["page_sec_lea1"], 3, rsi=last); assert R(UC_X86_REG_RAX) != q(native_table + last + 0x30) and list(mu.mem_read(R(UC_X86_REG_RAX), R(UC_X86_REG_RCX))) == pages(native_table, last // 0x40) + [0]
+step(O["page_sec_lea2"], 1); t1 = R(UC_X86_REG_RAX); step(O["page_sec_lea3"], 1); assert t1 == R(UC_X86_REG_R12) and t1 != native_table
+for i in range(O["page_section_count"]):
+    assert mu.mem_read(t1 + i * 0x40, 0x30) == mu.mem_read(native_table + i * 0x40, 0x30)
+    assert pages(t1, i) == pages(native_table, i) + [0] * (i * 0x40 == last)
+def icon(p): step(O["page_icon_lea"], 2, rax=p); return R(UC_X86_REG_RSI) & 0xffff
+assert icons[icon(0)] == "PuzzlePiece" and all(icon(p) == struct.unpack("<H", mu.mem_read(B + O["page_icons"] + 2 * p, 2))[0] for p in range(1, O["page_count"]))
+def shared(p):
+    t = mu.mem_read(p, 1)[0]
+    return string(q(p + 8), q(p + 16)) if t == 0x18 else string(p + 1, t) if t < 0x18 else string(q(p + 8) + 16, q(p + 16))
+label = alloc(64); fl = max(a for a in range(B + O["page_label"] - 0x40, B + O["page_label"]) if mu.mem_read(a, 5) == b"\x56\x48\x83\xec\x50")
+call(fl, label, 0); assert shared(label) == "BetterPhoenix", shared(label)
+ff = max(a for a in range(B + O["page_filter"] - 0x100, B + O["page_filter"]) if mu.mem_read(a, 10) == b"\x49\xb8" + b"\0" * 7 + b"\1")
+assert call(ff, 0, 0) & 255 == 1 and call(ff, 0, 2**64 - 1) & 255 == 1
+print("settings tab: section, icon, label, visibility: OK")
+
+# content: Discord's own code draws the page. Only the last step, into_any, and the element arena are replaced.
+call(E["t_page"])
+seen, sizes = [], []
+def any_(): seen.append(bytes(mu.mem_read(R(ARG[1]), 0x88))); return R(ARG[0])
+def text_(): seen.append((R(ARG[1]) & 0xffff, shared(R(ARG[2])), R(ARG[3])))
+handlers[B + O["page_any"]] = any_; handlers[B + O["page_text"]] = text_
+# thread-local storage, as Windows would set it up, and Discord's allocator (read from the code of div())
+TEB = 0x50000000; mu.mem_map(TEB, 0x10000); pe.parse_data_directories([pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_TLS"]])
+tls = pe.DIRECTORY_ENTRY_TLS.struct; mu.mem_write(TEB + 0x4000, bytes(mu.mem_read(tls.StartAddressOfRawData, tls.EndAddressOfRawData - tls.StartAddressOfRawData)))
+mu.mem_write(tls.AddressOfIndex, b"\0" * 4); w(TEB + 0x58, TEB + 0x2000); w(TEB + 0x2000, TEB + 0x4000); mu.reg_write(UC_X86_REG_GS_BASE, TEB)
+def target(a): return a + 5 + struct.unpack("<i", mu.mem_read(a + 1, 4))[0]
+div = target(B + O["page_call"] - 16)
+new = [a for a in range(div, div + 0x140) if mu.mem_read(a, 1) == b"\xb9" and mu.mem_read(a + 5, 6) == b"\xba\x08\0\0\0\xe8"]; assert len(new) == 1
+handlers[target(new[0] + 10)] = lambda: alloc(R(ARG[0]))
+out, frame = alloc(64), STACK + 0x100000
+mu.reg_write(UC_X86_REG_RSP, frame - 0x400); mu.reg_write(UC_X86_REG_RBP, frame); mu.reg_write(UC_X86_REG_RSI, out)
+mu.emu_start(B + O["page_call"] - 30, B + O["page_call"] + 5, count=2000000)
+assert R(UC_X86_REG_RIP) == B + O["page_call"] + 5 and R(UC_X86_REG_RSI) == out
+print("  ", seen[:-1]); assert [x[1] for x in seen[:-1]] == ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"]
+d = seen[-1]; style = q(struct.unpack_from("<Q", d, 8)[0] + 0x448)  # what flex, flex_col and gap wrote
+flags = [struct.unpack("<I", mu.mem_read(B + O[n] + k, 4))[0] for n, k in (("page_flex", 0x31), ("page_col", 0x31), ("page_gap", 0x36))]
+assert mu.mem_read(style + flags[0], 1) == mu.mem_read(style + flags[1], 1) == b"\1" and struct.unpack("<f", mu.mem_read(style + flags[2] + 4, 4))[0] == 8.0
+assert struct.unpack_from("<Q", d, 0x48)[0] == 3  # children, in a list too long to be inline
+print("settings tab: content: OK")

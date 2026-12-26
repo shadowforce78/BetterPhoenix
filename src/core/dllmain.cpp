@@ -7,10 +7,19 @@
 // Aucun fichier de Discord n'est modifie. Le redemarrer enleve tout.
 #include "effects.hpp"
 #include "host.hpp"
+#include "page.hpp"
 #include "ui.hpp"
 #include <atomic>
 #include <mutex>
 #include <string>
+
+#define BP_STR2(x) #x
+#define BP_STR(x) BP_STR2(x)
+#ifdef BP_VERSION // set by tools/build.py --package
+#define BP_VERSION_TEXT BP_STR(BP_VERSION)
+#else
+#define BP_VERSION_TEXT "dev"
+#endif
 
 namespace
 {
@@ -99,17 +108,19 @@ bool apply()
 {
     if (!g_cave)
         return false;
-    uint8_t stub[bp::kStubBytes], saved[bp::kPatches][10];
-    bp::Patch p[bp::kPatches];
-    bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, ui_hooks(), stub, p);
-    for (auto &x : p) // tout verifier avant d'ecrire quoi que ce soit
-        if (memcmp(g_exe + x.rva, x.expect, x.mask))
+    uint8_t stub[bp::kStubBytes], saved[bp::kMaxPatches][sizeof(bp::Patch::bytes)];
+    bp::Patch p[bp::kMaxPatches];
+    bp::Hooks hooks = ui_hooks();
+    hooks.page = page_hook();
+    const int count = bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, hooks, stub, p);
+    for (int i = 0; i < count; i++) // tout verifier avant d'ecrire quoi que ce soit
+        if (memcmp(g_exe + p[i].rva, p[i].expect, p[i].mask))
             return refuse("le code en memoire ne correspond pas (deja modifie ?)");
     DWORD old;
     memcpy(g_stubs, stub, sizeof stub);
     if (!VirtualProtect(g_stubs, 4096, PAGE_EXECUTE_READ, &old))
         return refuse("zone de code refusee");
-    for (int i = 0; i < bp::kPatches; i++)
+    for (int i = 0; i < count; i++)
     {
         memcpy(saved[i], g_exe + p[i].rva, p[i].len);
         if (!write_code(p[i].rva, p[i].bytes, p[i].len))
@@ -131,6 +142,29 @@ std::string discord_version()
     return s.rfind("phoenix-", 0) == 0 ? s.substr(8) : s;
 }
 
+// content of the settings tab
+std::vector<PageLine> about(const std::string &discord, const std::vector<ModInfo> &mods)
+{
+    char build[32];
+    snprintf(build, sizeof build, "%08x-%08x", g_o.timestamp, g_o.image_size);
+    std::vector<PageLine> v{{bp::kTextHeading, "BetterPhoenix " BP_VERSION_TEXT},
+                            {bp::kTextBody, "Mod loader for Discord Phoenix. Not affiliated with Discord."},
+                            {bp::kTextBody, "Discord " + discord + " (build " + build + ")"},
+                            {bp::kTextHeading, "Mods (" + std::to_string(mods.size()) + ")"}};
+    if (mods.empty())
+        v.push_back({bp::kTextBody, "No mods installed."});
+    for (auto &m : mods)
+    {
+        v.push_back({bp::kTextTitle, (m.name.empty() ? m.id : m.name) + (m.version.empty() ? "" : " " + m.version)});
+        std::string by = m.author.empty() ? "" : "By " + m.author + ". ";
+        v.push_back({bp::kTextSmall, by + (m.running ? "Running." : "Stopped, see betterphoenix.log.")});
+    }
+    auto dir = (g_dir / L"mods").u8string();
+    v.push_back({bp::kTextSmall, "Mods folder: " + std::string(dir.begin(), dir.end())});
+    v.push_back({bp::kTextSmall, "github.com/shadowforce78/BetterPhoenix"});
+    return v;
+}
+
 DWORD WINAPI mods_thread(void *)
 {
     if (load_offsets())
@@ -140,6 +174,8 @@ DWORD WINAPI mods_thread(void *)
             g_stubs = z;
             g_cave = (bp::Cave *)(z + 4096);
             ui_init(g_o, (uint64_t)g_exe, g_cave, host_click);
+            if (!page_init(g_o, (uint64_t)g_exe, g_cave))
+                log_line("settings tab not available for this version of Discord");
         }
         else
             refuse("pas de memoire libre pres de l'exe");
@@ -157,6 +193,7 @@ DWORD WINAPI mods_thread(void *)
     p.rain = effects_rain;
     p.icons = g_o.icons;
     p.discord_version = discord_version();
+    p.mods_changed = [version = p.discord_version](const std::vector<ModInfo> &mods) { page_set(about(version, mods)); };
     host_run(g_dir / L"mods", g_dir / L"data", std::move(p), [] { g_state = kReady; });
     return 0;
 }

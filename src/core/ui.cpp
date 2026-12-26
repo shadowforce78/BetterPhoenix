@@ -158,7 +158,7 @@ void ui_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave, ClickSink sink
     store(cave->vtable, (const void *)(base + o.vtable));
     publish_table();
 }
-bp::Hooks ui_hooks() { return {(uint64_t)&hook_row, (uint64_t)&hook_text, (uint64_t)&hook_draw}; }
+bp::Hooks ui_hooks() { return {(uint64_t)&hook_row, (uint64_t)&hook_text, (uint64_t)&hook_draw, 0}; }
 
 uint32_t ui_add(const char *label, size_t len, uint16_t icon)
 {

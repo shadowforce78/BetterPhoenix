@@ -17,6 +17,7 @@ Windows 10 or later, 64-bit.
 1. Download the latest zip from the Releases page and extract it anywhere.
 2. Open Discord.
 3. Run `BetterPhoenix.exe`. Buttons added by mods appear at the very bottom of the server list.
+4. Open the user settings: the **BetterPhoenix** tab, at the bottom of the list, shows the version and the loaded mods.
 
 Nothing on disk is changed in Discord's folder. Restarting Discord removes everything, so run `BetterPhoenix.exe` again
 after a restart, or keep it running in the background:
@@ -50,6 +51,7 @@ Look at `betterphoenix.log`, next to the executable. It is cleared each time Dis
 
 - **The version is not supported**: Discord was updated and its code changed too much. Nothing was installed. Please
   open an issue with the full output of `BetterPhoenix.exe --check`.
+- **The settings tab is missing**: this version of Discord changed its settings code. Mods still work.
 - **A button is missing**: switch to another server so that Discord redraws the list, then check the log for errors.
 - **Discord crashes**: restart it, it comes back unmodified. Disable your mods one by one to find the cause.
 

@@ -98,7 +98,7 @@ bool inside(const fs::path &dir, const std::string &rel, fs::path &out)
 
 struct Mod
 {
-    std::string id;
+    std::string id, name, version, author;
     fs::path dir;
     JSRuntime *rt = nullptr;
     JSContext *ctx = nullptr;
@@ -397,6 +397,7 @@ bool load(Mod &m)
         return s;
     };
     std::string api = field("api"), main = field("main"), name = field("name"), version = field("version");
+    m.name = name, m.version = version, m.author = field("author");
     if (main.empty())
         main = "index.js";
     fs::path entry;
@@ -464,6 +465,7 @@ struct Slot
     uint64_t print = 0, seen = 0;
 };
 std::map<std::string, Slot> g_slots;
+std::vector<ModInfo> g_known; // last list given to mods_changed
 
 void refresh(bool first)
 {
@@ -512,6 +514,14 @@ void refresh(bool first)
             }
             it = g_slots.erase(it);
         }
+    // compared at every pass: a mod can also be stopped between two passes
+    std::vector<ModInfo> now;
+    for (auto &[id, s] : g_slots)
+        if (s.mod)
+            now.push_back({id, s.mod->name, s.mod->version, s.mod->author, s.mod->ctx && !s.mod->dead});
+    if (P.mods_changed && (first || now != g_known))
+        P.mods_changed(now);
+    g_known = std::move(now);
 }
 } // namespace
 

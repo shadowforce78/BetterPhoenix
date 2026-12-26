@@ -53,13 +53,15 @@ def quickjs(compiler, flags, folder):
     return objects
 
 
-def build():
+def build(version=None):
     embed_prelude()
     flags = [*TARGET, "-O2", "-s"]
     objects = quickjs([*zig(), "cc"], [*flags, "-DNDEBUG"], BUILD / "release")
     src, cxx = ROOT / "src", [*zig(), "c++", *flags, *CXX, "-DUNICODE", "-D_UNICODE"]
+    if version:
+        cxx.append(f"-DBP_VERSION={version}")
     run(*cxx, "-shared", "-o", ROOT / "betterphoenix.dll",
-        *(src / "core" / f for f in ("dllmain.cpp", "ui.cpp", "host.cpp", "effects.cpp")), *objects,
+        *(src / "core" / f for f in ("dllmain.cpp", "ui.cpp", "page.cpp", "host.cpp", "effects.cpp")), *objects,
         "-luser32", "-lgdi32", "-lole32", "-lwindowscodecs")
     run(*cxx, "-municode", "-o", ROOT / "BetterPhoenix.exe", src / "loader" / "main.cpp", "-luser32")
     for junk in ("betterphoenix.lib", "betterphoenix.pdb", "BetterPhoenix.pdb"):
@@ -106,6 +108,6 @@ if __name__ == "__main__":
     if a.test:
         test()
     if a.package or not a.test:
-        build()
+        build(a.package)
     if a.package:
         package(a.package)

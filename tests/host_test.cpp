@@ -1,5 +1,6 @@
 // Teste le moteur des mods sans Discord : isolation, erreurs, minuteries, stockage, rechargement.
 #include "../src/core/host.hpp"
+#include <algorithm>
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -11,6 +12,18 @@ static std::mutex mx;
 static std::string logs;
 static std::map<uint32_t, std::string> btn;
 static int rains;
+static std::vector<ModInfo> mods;
+static bool running(const std::string &id, bool want)
+{
+    for (int i = 0; i < 60; i++, std::this_thread::sleep_for(std::chrono::milliseconds(100)))
+    {
+        std::lock_guard l(mx);
+        for (auto &m : mods)
+            if (m.id == id && m.running == want)
+                return true;
+    }
+    return false;
+}
 static void put(const fs::path &p, const std::string &s)
 {
     fs::create_directories(p.parent_path());
@@ -31,6 +44,8 @@ static bool has(const std::string &s)
 }
 #define CHECK(x) \
     do { if (!(x)) { std::lock_guard l(mx); std::cout << logs << "\nECHEC ligne " << __LINE__ << " : " #x << std::endl; _Exit(1); } } while (0)
+#define CHECK_LOCKED(x) \
+    do { if (!(x)) { std::cout << logs << "\nECHEC ligne " << __LINE__ << " : " #x << std::endl; _Exit(1); } } while (0)
 static uint32_t find(const std::string &l)
 {
     std::lock_guard g(mx);
@@ -70,6 +85,7 @@ int main()
     p.update_button = [](uint32_t b, const std::string &l, uint16_t i) { std::lock_guard g(mx); btn[b] = l + "/" + std::to_string(i); return true; };
     p.remove_button = [](uint32_t b) { std::lock_guard g(mx); btn.erase(b); };
     p.rain = [](const fs::path &, int, int) { rains++; };
+    p.mods_changed = [](const std::vector<ModInfo> &m) { std::lock_guard l(mx); mods = m; };
     p.icons = {"PuzzlePiece", "Star"};
     p.discord_version = "2.0.1";
     std::thread t([&] { host_run(m, d / "data", p, [] { std::lock_guard l(mx); logs += "PRET\n"; }); });
@@ -80,6 +96,8 @@ int main()
     { std::lock_guard l(mx); for (auto x : {"[syntaxe] charge", "[memoire] charge", "[recursion] charge", "[boucle] charge", "[api2] charge"}) if (logs.find(x) != std::string::npos) { std::cout << x << std::endl; _Exit(1); } }
     CHECK(has("REFUS1") && has("REFUS2") && has("REFUS3") && has("GLOB undefined undefined undefined undefined") && has("GEL ok") && has("ICONE"));
     CHECK(has("[rejet] erreur : Error: oups") && has("dans timer") && has("\"api\": 1 attendu") && has("nom de dossier invalide"));
+    CHECK(running("ok", true) && running("boucle", false) && running("api2", false));
+    { std::lock_guard l(mx); for (auto &x : mods) { CHECK_LOCKED(x.id != "_off"); if (x.id == "ok") CHECK_LOCKED(x.name == "T" && x.version == "1.0" && x.author.empty()); } }
     uint32_t b = find("Été X");
     CHECK(b);
     host_click(b);
@@ -94,6 +112,7 @@ int main()
     CHECK(has("clic 2"));
     fs::remove_all(m / "ok");
     CHECK(has("[ok] retire") && !find("n=2"));
+    for (int i = 0; i < 30; i++) { { std::lock_guard l(mx); if (std::none_of(mods.begin(), mods.end(), [](auto &x) { return x.id == "ok"; })) break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); CHECK(i < 29); }
     { std::lock_guard l(mx); CHECK(logs.find("JAMAIS") == std::string::npos); }
     host_stop();
     t.join();

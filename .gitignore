@@ -10,3 +10,5 @@ src/core/prelude.inc
 offsets/
 data/
 _to_delete/
+reverse/
+.claude/

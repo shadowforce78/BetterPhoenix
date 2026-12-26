@@ -20,9 +20,10 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the six patches |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, seven for the settings tab |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
+| `src/core/page.cpp` | the *BetterPhoenix* tab in the user settings |
 | `src/core/host.cpp` | mod engine, on QuickJS-ng |
 | `src/core/prelude.js` | builds the `phoenix` object that mods see |
 | `src/core/effects.cpp` | image rain |
@@ -38,7 +39,7 @@ its window class is still `Zed::Window`. Four facts shape everything else:
    messages, so none of the patched code is running.
 6. The DLL reports the result through a named event, and the loader removes its hook.
 
-Before writing anything, the DLL checks the build identifiers and the original bytes at all six places. If anything is
+Before writing anything, the DLL checks the build identifiers and the original bytes at every place. If anything is
 unexpected, it changes nothing.
 
 ## How a button exists
@@ -71,6 +72,27 @@ Rules to keep in mind when changing this code:
 - **Patched instructions reach 2 GB at most**, so the shared data and the jump stubs are allocated just below the
   executable.
 
+## How the settings tab exists
+
+The user settings have the same kind of leftover: page number 0, *Profiles*. No section lists it, a filter always hides
+it, and its content is an empty `div`. Discord already skips its loading step and its usage event, so opening the tab
+reports nothing. BetterPhoenix takes this page over.
+
+| Patch | Before | After |
+|---|---|---|
+| section table (three places) | address of the static table | our copy, where the last section also lists page 0 |
+| icon table | address of the static table | our copy, where page 0 has the `PuzzlePiece` icon |
+| label | translates `USER_SETTINGS_PROFILES` | returns the text `BetterPhoenix` |
+| visibility | page 0 is never visible | page 0 is always visible |
+| content | turns the empty `div` into an element | `hook_page` fills the `div` with text first |
+
+`hook_page` calls Discord's own functions for the layout and the text. Each of them takes ownership of its input, as a
+Rust move does, so a value is used exactly once. The strings are of the `&'static str` kind, which Discord never frees.
+The mod thread prepares the text and publishes it as a whole; the interface thread only reads it.
+
+The tab is optional. If any of its addresses is missing, they are all saved as zero, the loader says which step failed,
+and the buttons are installed without the tab.
+
 ## Finding addresses
 
 `locate.hpp` contains no address. It searches for byte signatures in which everything that moves between builds is a
@@ -84,6 +106,14 @@ wildcard, and then checks what it found:
 - in the icon table, the number used by the tile must be named `Download`, and the one used by *Discover* must be
   `Compass`.
 
+For the settings tab:
+
+- every section must have a `USER_SETTINGS_` name (or `BILLING`), and none may already list page 0;
+- the icon table must give `User`, `PaintPalette` and `Language` to pages 0, 11 and 15;
+- page 0 must have the label `Profiles`, and an empty `div` created in `settings/user/host/section.rs`;
+- the text styles must have the expected names, and the text component the expected size;
+- the two `flex` functions must write to neighbouring fields.
+
 A signature must match exactly once. Otherwise the search stops and names the step that failed.
 
 ### Tested versions
@@ -91,7 +121,7 @@ A signature must match exactly once. Otherwise the search stops and names the st
 | Discord | Build id | Result |
 |---|---|---|
 | 2.0.101989 | `061fbae0-21f07000` | reference build for the emulator tests |
-| 2.0.102170 | `cd130163-21f0d000` | found automatically, works |
+| 2.0.102170 | `cd130163-21f0d000` | found automatically, works, settings tab included |
 
 Between these two versions the server list code stayed at the same addresses and only data moved. The signatures have
 not yet faced an update that recompiles this code differently.
@@ -125,16 +155,16 @@ Python with `pefile` and `capstone` is enough. Scanning the 330 MB of code is mu
 |---|---|---|
 | `tests/host_test.cpp` | mod engine: isolation, limits, timers, storage, reload | yes |
 | `tests/locate_test.cpp` | address search on a real executable | no |
-| `tests/emulate.py` | compiled button code against Discord's own code, in the Unicorn emulator | no |
+| `tests/emulate.py` | compiled button and settings tab code against Discord's own code, in the Unicorn emulator | no |
 
 The last two need a copy of `Discord.exe`, which cannot be distributed. Run them on Linux or WSL before changing
-`locate.hpp`, `patch.hpp` or `ui.cpp`:
+`locate.hpp`, `patch.hpp`, `ui.cpp` or `page.cpp`:
 
 ```bash
 pip install ziglang unicorn pefile capstone
 g++ -std=c++20 -O2 tests/locate_test.cpp -o /tmp/locate
 /tmp/locate Discord.exe /tmp/offsets.txt
-python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp
+python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp
 python tests/emulate.py Discord.exe /tmp/offsets.txt /tmp/ui_shim.dll
 ```
 
