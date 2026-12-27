@@ -46,6 +46,9 @@ namespace bp
         // Second tab, "Themes": a page only Discord's developers see. Optional: page_alt is 0 without it.
         uint32_t page_alt = 0, page_alt_label = 0, page_alt_case = 0; // number, label code, content code
         uint32_t page_case = 0, page_visible = 0;                     // content code of page 0, visible(page, flags)
+        // Buttons in our tabs. Optional: btn_new is 0 without them.
+        uint32_t btn_new = 0, btn_any = 0;  // Button::new(id, label), button -> element
+        uint32_t div_new = 0, div_push = 0; // empty div, div.children.push(element)
         // Custom themes. Optional too.
         uint32_t theme_lea1 = 0, theme_lea2 = 0, theme_lea3 = 0;       // lea reg, [theme table]
         uint32_t theme_table = 0, theme_size = 0, theme_once = 0;      // four themes, and "0 = filled"
@@ -81,6 +84,11 @@ namespace bp
             else
                 std::swap(err_, page_err_);
             p = o;
+            if (o.page_call && buttons(p))
+                o = p;
+            else if (o.page_call)
+                std::swap(err_, button_err_);
+            p = o;
             if (themes(p))
                 o = p;
             else
@@ -95,6 +103,7 @@ namespace bp
         const std::string &error() const { return err_; }
         // why the settings tab is not available, empty when it is
         const std::string &page_error() const { return page_err_; }
+        const std::string &button_error() const { return button_err_; }
         // same thing for custom themes
         const std::string &theme_error() const { return theme_err_; }
         // same thing for the picture behind Discord
@@ -110,7 +119,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_;
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -588,6 +597,42 @@ namespace bp
             }
             return true;
         }
+        // Discord's own button component. We build one and set three of its fields: the constants are in page.cpp, and the
+        // constructor must still write exactly there.
+        bool buttons(Offsets &o)
+        {
+            const auto n = scan("48 89 C8 49 8B 48 10 48 89 88 F0 01 00 00 41 0F 10 00 0F 11 80 E0 01 00 00 0F 10 02 0F 10 4A 10 0F 11 80 B8 01 00 00 "
+                                "0F 11 88 C8 01 00 00 48 8B 4A 20 48 89 88 D8 01 00 00");
+            if (n.size() != 1)
+                return fail("button: " + count(n));
+            for (const char *field : {"C6 80 57 03 00 00 00", "48 C7 80 E8 02 00 00 00 00 00 00", "48 C7 80 3D 03 00 00 00 00 00 00",
+                                      "48 B9 01 00 00 00 00 02 02 02 48 89 88 4B 03 00 00"})
+                if (scan(field, n[0], n[0] + 0x1b0).size() != 1)
+                    return fail("button: unexpected layout");
+            // on_click(handler) is compiled once per handler: hundreds of copies that all write the same field (scan stops at 64)
+            if (scan("48 89 82 E8 02 00 00 48 8D 05 ?? ?? ?? ?? 48 89 82 F0 02 00 00 41 B8 60 03 00 00").size() < 64)
+                return fail("button: unknown click handler");
+            // button -> element: takes the same 0x360 bytes, and names the type
+            constexpr std::string_view kType = "mana_gpui::components::button::Button";
+            o.btn_any = 0;
+            for (uint32_t x : scan("56 48 81 EC ?? ?? 00 00 48 89 CE 48 8D 8C 24 ?? ?? ?? ?? 41 B8 60 03 00 00 E8"))
+                for (uint32_t y : scan("48 8D 05 ?? ?? ?? ?? 48 89 84 24 ?? ?? ?? ?? 48 C7 84 24 ?? ?? ?? ?? 25 00 00 00", x, x + 0x90))
+                    if (str(base_ + rel(y, 3, 7), kType.size()) == kType)
+                    {
+                        if (o.btn_any)
+                            return fail("button: two conversions");
+                        o.btn_any = x;
+                    }
+            if (!o.btn_any)
+                return fail("button: no conversion");
+            // page 0 makes its empty div right before the call we replace; a child is added in two steps, we need the second
+            const auto push = scan("48 8D 55 D0 48 8B 4D F8 E8 ?? ?? ?? ?? 90 41 B8 88 00 00 00", o.page_child, o.page_child + 0x60);
+            if (get<uint8_t>(o.page_call - 16) != 0xe8 || push.size() != 1)
+                return fail("button: unexpected div");
+            o.div_new = rel(o.page_call - 16, 1, 5), o.div_push = rel(push[0] + 8, 1, 5);
+            o.btn_new = n[0];
+            return true;
+        }
         // Discord's own function that makes a window opaque or transparent; nothing is patched for it
         bool glass(Offsets &o)
         {
@@ -771,11 +816,11 @@ namespace bp
                         X(page_visible) X(theme_lea1) X(theme_lea2) X(theme_lea3)    \
                         X(theme_table) X(theme_size) X(theme_once) X(theme_names) X(theme_colors) X(theme_json) X(theme_json_size)   \
                             X(theme_skip) X(theme_current) X(theme_set) X(theme_refresh) X(theme_id_off) X(theme_mix_off)            \
-                                X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd)
+                                X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd) X(btn_new) X(btn_any) X(div_new) X(div_push)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 5\n";
+        std::string s = "betterphoenix 6\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -788,7 +833,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 5\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 6\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

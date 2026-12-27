@@ -1,5 +1,6 @@
 // Theme files: css.cpp, and the inlining of @import by the loader (import.hpp). No Discord needed.
 #include "../src/common/import.hpp"
+#include "../src/common/theme_edit.hpp"
 #include "../src/core/css.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -197,9 +198,39 @@ static void imports()
     CHECK(bp::picture_type("\xff\xd8\xff\xe0") == ".jpg" && bp::picture_type("RIFF1234WEBPVP8 ") == ".webp" && bp::picture_type("<html>").empty() && bp::picture_type("").empty());
 }
 
+static void editor()
+{
+    const std::string base = "/**\n * @name One\n * @version 2\n */\n:root { --main-color: #111111; --background-image: url(\"a.jpg\"); }\n";
+    bp::ThemeEdit e;
+    e.accent = "#ff8000", e.background = "#202030", e.veil = 40;
+    const std::string s = bp::write_edit(base, e, true);
+    const bp::ThemeEdit r = bp::read_edit(s);
+    CHECK(r.accent == e.accent && r.background == e.background && r.text.empty() && r.picture.empty() && r.veil == 40); // settings read back
+    CHECK(bp::without_edit(s) == base && bp::write_edit(s, {}, true) == base); // the original comes back
+    CHECK(bp::write_edit(s, r, true) == s); // a second save changes nothing
+    CHECK(Css(s).picture() == "a.jpg"); // picture of the theme kept
+    e.picture = "none";
+    CHECK(Css(bp::write_edit(s, e, false)).picture().empty()); // no picture
+    e.picture = "my picture.png";
+    CHECK(Css(bp::write_edit(s, e, true)).picture() == "my picture.png"); // other picture
+    // what Discord gets: the chosen colours win over the ones of the theme, and a picture stays visible
+    const auto wall = ::apply(bp::write_edit(base, e, false)), veil = ::apply(s, kDarker, true);
+    CHECK(wall.c[kLow] == 0x202030ff && wall.c[kText] == 0xf2f3f5ff && wall.c[kLink] == 0xff8000ff && wall.c[kLower] != wall.c[kLow]);
+    CHECK((veil.c[kLow] & 255) < 255 && veil.c[kLow] >> 8 == 0x202030);
+    bp::ThemeEdit light;
+    light.background = "#ffffff";
+    CHECK(::apply(bp::write_edit(base, light, false)).c[kText] == 0x1f2023ff);
+    CHECK(::apply(bp::new_theme("Mine")).c[kLow] == 0x1b1a26ff && ::apply(bp::new_theme("Mine"), kLight).c[kLow] == 0x1b1a26ff);
+    const Css c(bp::new_theme("Mine"));
+    CHECK(c.name == "Mine" && !bp::read_edit(bp::new_theme("Mine")).empty()); // new theme
+    CHECK(bp::theme_title(base) == "One" && Css(bp::rename_theme(s, "Two")).name == "Two" && Css(bp::rename_theme(":root{}", "Two")).name == "Two"); // rename
+    CHECK(bp::clean_name("  a */ b\n") == "a    b" && bp::clean_name(std::string(59, 'x') + "\xc3\xa9") == std::string(59, 'x')); // clean names
+    CHECK(!bp::plain_file("../x.png") && !bp::plain_file("a\"b") && bp::plain_file("a b.png")); // file names
+}
+
 int main(int argc, char **argv)
 {
-    colors(), cascade(), variables(), mapping(), file(), imports();
+    colors(), cascade(), variables(), mapping(), file(), imports(), editor();
     if (argc > 1) // a real theme file: prints what it changes on the small table above
         if (FILE *f = fopen(argv[1], "rb"))
         {

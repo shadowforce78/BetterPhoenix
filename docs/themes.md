@@ -5,7 +5,30 @@ their **background picture** to Discord Phoenix.
 
 > Modifying the client is against Discord's Terms of Service. A secondary account is recommended.
 
-## Add a theme
+Everything is done from Discord's settings, in the **Themes** tab. Changes are applied right away.
+
+## The Themes tab
+
+| Button | What it does |
+|---|---|
+| **Create a theme** | asks for a name, then opens the editor |
+| **Add from a link** | downloads a BetterDiscord theme from its `.css` link. A copied link is already filled in |
+| **Add a file** | imports a `.css` file |
+| **Open the folder** | opens the `themes` folder |
+| **Enable** / **Disable** | one theme at a time: enabling a theme disables the others |
+| **Edit** | opens any theme in the editor, downloaded ones included |
+| **Delete** | asks first, then moves the theme and its pictures to the recycle bin |
+
+The editor changes the accent, the background, the text, the picture behind Discord and the veil over it. While you choose a
+colour, Discord shows it; *Cancel* gives the previous one back. **Reset** goes back to what the theme says.
+
+The editor never changes the theme itself. It writes its settings in one block at the end of the file, between
+`/* BetterPhoenix editor: ... */` and `/* BetterPhoenix editor end */`. Deleting the block gives the original theme back.
+Importing a newer version of a theme keeps the block.
+
+If Discord changed its button code, the tab only shows the list. The commands and the folder below still work.
+
+## Add a theme by hand
 
 With a link:
 
@@ -24,11 +47,10 @@ file that is already in the folder, and fetches what is missing.
 Themes are reloaded on the fly: a modded Discord applies any change to the folder in about a second, without restarting.
 
 - **Disable a theme**: put `_` in front of its name, or delete the file.
-- **Several themes**: they are applied in alphabetical order, and the last one wins.
+- **Several themes**: possible by renaming the files. They are applied in alphabetical order, and the last one wins.
 - **Edit a theme**: save the file and Discord follows.
 
-The **Themes** tab of Discord's settings lists the themes, disabled ones included, how many colours each one changes, the
-folder, and the result of the last reload. `betterphoenix.log` has one `theme applied` line per reload.
+The **Themes** tab also shows how many colours the theme changes and the result of the last reload. `betterphoenix.log` has one `theme applied` line per reload.
 
 ## What works
 

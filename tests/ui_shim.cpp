@@ -29,7 +29,14 @@ X int t_setup(const uint32_t *v, uint64_t base, bp::Cave *cave, uint8_t *stubs, 
 X uint32_t t_add(const char *l, size_t n, uint16_t i) { return ui_add(l, n, i); }
 X int t_update(uint32_t b, const char *l, size_t n, uint16_t i) { return ui_update(b, l, n, i); }
 X void t_page() { page_set(kTabMain, {{bp::kTextHeading, "BetterPhoenix 1.0"}, {bp::kTextBody, "Été 🐟\n\xff\xed\xa0\x80!"}, {bp::kTextSmall, "a rather long line, longer than an inline string"}}); }
-X void t_page_themes() { page_set(kTabThemes, {{bp::kTextHeading, "Themes (1 active)"}}); }
+static std::string g_action;
+X void t_page_themes()
+{
+    page_on_click([](const std::string &a, const std::string &b) { g_action = a + "|" + b; });
+    page_set(kTabThemes, {{bp::kTextHeading, "Themes (1 active)"}, {0, "", {{"Create", "create", "", PageButton::kPrimary}, {"Open", "open", "é.css"}}},
+                          {bp::kTextTitle, "One"}, {bp::kTextSmall, "by me"}, {0, "", {{"Delete", "delete", "one.css", PageButton::kDanger}}}});
+}
+X const char *t_action() { return g_action.c_str(); }
 X void t_remove(uint32_t b) { ui_remove(b); }
 X const char *t_why() { return g_why.c_str(); }
 X uint64_t *t_app() { return &g_cave->app; }

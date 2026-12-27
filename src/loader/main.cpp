@@ -6,6 +6,7 @@
 //                                         and its background picture
 #include "../common/import.hpp"
 #include "../common/locate.hpp"
+#include "../common/theme_edit.hpp"
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -126,6 +127,8 @@ namespace
                         printf("No settings tab for this version: %s\n", l.page_error().c_str());
                     if (!l.theme_error().empty())
                         printf("No themes for this version: %s\n", l.theme_error().c_str());
+                    if (!l.button_error().empty())
+                        printf("No buttons in the settings tabs for this version: %s\n", l.button_error().c_str());
                     if (!l.glass_error().empty())
                         printf("No picture behind Discord for this version: %s\n", l.glass_error().c_str());
                 }
@@ -186,6 +189,17 @@ namespace
         ok = f && !fclose(f) && ok;
         return (ok && MoveFileExW(tmp.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) || (printf("Cannot write %ls\n", to.c_str()), false);
     }
+    bool read(const fs::path &p, std::string &s)
+    {
+        FILE *f = _wfopen(p.c_str(), L"rb");
+        if (!f)
+            return false;
+        char b[8192];
+        for (size_t n; s.size() <= bp::kMaxThemeFile && (n = fread(b, 1, sizeof b, f)) > 0;)
+            s.append(b, n);
+        fclose(f);
+        return true;
+    }
     bool import_theme(const std::wstring &from)
     {
         const std::string name = utf8(from), url = bp::raw_url(name);
@@ -195,20 +209,31 @@ namespace
             if (!download(url, css))
                 return false;
         }
-        else if (FILE *f = _wfopen(from.c_str(), L"rb"))
-        {
-            char b[8192];
-            for (size_t n; css.size() <= bp::kMaxThemeFile && (n = fread(b, 1, sizeof b, f)) > 0;)
-                css.append(b, n);
-            fclose(f);
-        }
-        else
+        else if (!read(from, css))
             return printf("Neither an https link nor a file: %s\n", name.c_str()), false;
         const size_t first = css.find_first_not_of(" \t\r\n\xef\xbb\xbf");
         if (first == css.npos || css[first] == '<' || css.find('{') == css.npos || css.size() > bp::kMaxThemeFile)
             return puts("This is not a CSS file. On GitHub, use the link of the \"Raw\" button."), false;
         css = bp::inline_imports(css, url, [](const std::string &u, std::string &s) { return download(u, s); });
-        const fs::path dir = g_dir / L"themes", to = dir / bp::theme_file_name(url);
+        const fs::path dir = g_dir / L"themes";
+        fs::path to = dir / bp::theme_file_name(url);
+        // A new version of a theme replaces it, and keeps what the user changed with the editor. Another theme never does.
+        bp::ThemeEdit edit;
+        std::error_code ec;
+        for (int i = 2;; i++)
+        {
+            std::string old;
+            fs::path now = to;
+            if (!fs::exists(now, ec) && !fs::exists(now = dir / (L"_" + to.filename().wstring()), ec))
+                break;
+            if (read(now, old) && bp::theme_title(old) == bp::theme_title(css))
+            {
+                edit = bp::read_edit(old);
+                break;
+            }
+            const std::string name = bp::theme_file_name(url);
+            to = dir / (name.substr(0, name.size() - 4) + "-" + std::to_string(i) + ".css");
+        }
         int pictures = 0;
         css = bp::inline_pictures(css, bp::https(url) ? url : "", [&](const std::string &u, std::string &file)
         {
@@ -222,11 +247,13 @@ namespace
             pictures++;
             return save(dir / file, s);
         });
+        if (!edit.empty())
+            css = bp::write_edit(css, edit, edit.picture.empty() ? pictures > 0 : edit.picture != "none");
         if (css.size() > bp::kMaxThemeFile)
             return puts("Too large: 4 MB at most."), false;
         if (!save(to, css))
             return false;
-        printf("Theme installed: %ls\nDelete this file, or put \"_\" in front of its name, to disable it.\n", to.c_str());
+        printf("Theme installed: %s\nDelete this file, or put \"_\" in front of its name, to disable it.\n", utf8(to.wstring()).c_str()); // read by manager.cpp
         return true;
     }
 

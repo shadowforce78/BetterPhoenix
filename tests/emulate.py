@@ -115,7 +115,7 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "page_icons page_count page_label page_label_tail page_filter page_call page_loc page_any page_text page_child page_flex page_col page_gap "
          "page_alt page_alt_label page_alt_case page_case page_visible "
          "theme_lea1 theme_lea2 theme_lea3 theme_table theme_size theme_once theme_names theme_colors theme_json theme_json_size theme_skip theme_current "
-         "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail".split()]
+         "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(1024)
 # Discord fills its theme table at startup from the embedded JSON; done here in Python
 if O["theme_table"]:
@@ -217,7 +217,12 @@ print("settings tab: section, icon, label, visibility: OK")
 # content: Discord's own code draws the page. Only the last step, into_any, and the element arena are replaced.
 call(E["t_page"])
 seen, sizes = [], []
-def any_(): seen.append(bytes(mu.mem_read(R(ARG[1]), 0x88))); return R(ARG[0])
+def element(x): w(R(ARG[0]), len(seen)); seen.append(x); return R(ARG[0])  # an element is its number in `seen`
+def any_(): return element(bytes(mu.mem_read(R(ARG[1]), 0x88)))
+def button_():
+    b = R(ARG[1]); return element(("button", shared(b + 0x1b8 + 8), shared(b + 0x1e0), mu.mem_read(b + 0x357, 1)[0], q(b + 0x2e8), q(b + 0x2f0)))
+def texts(): return [x[1] for x in seen if isinstance(x, tuple) and x[0] != "button"]
+if O["btn_new"]: handlers[B + O["btn_any"]] = button_
 def text_(): seen.append((R(ARG[1]) & 0xffff, shared(R(ARG[2])), R(ARG[3])))
 handlers[B + O["page_any"]] = any_; handlers[B + O["page_text"]] = text_
 # thread-local storage, as Windows would set it up, and Discord's allocator (read from the code of div())
@@ -232,17 +237,28 @@ out, frame = alloc(64), STACK + 0x100000
 mu.reg_write(UC_X86_REG_RSP, frame - 0x400); mu.reg_write(UC_X86_REG_RBP, frame); mu.reg_write(UC_X86_REG_RSI, out)
 mu.emu_start(B + O["page_call"] - 30, B + O["page_call"] + 5, count=2000000)
 assert R(UC_X86_REG_RIP) == B + O["page_call"] + 5 and R(UC_X86_REG_RSI) == out
-print("  ", seen[:-1]); assert [x[1] for x in seen[:-1]] == ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"]
+print("  ", texts()); assert texts() == ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"]
 d = seen[-1]; style = q(struct.unpack_from("<Q", d, 8)[0] + 0x448)  # what flex, flex_col and gap wrote
 flags = [struct.unpack("<I", mu.mem_read(B + O[n] + k, 4))[0] for n, k in (("page_flex", 0x31), ("page_col", 0x31), ("page_gap", 0x36))]
-assert mu.mem_read(style + flags[0], 1) == mu.mem_read(style + flags[1], 1) == b"\1" and struct.unpack("<f", mu.mem_read(style + flags[2] + 4, 4))[0] == 8.0
-assert struct.unpack_from("<Q", d, 0x48)[0] == 3  # children, in a list too long to be inline
+assert mu.mem_read(style + flags[0], 1) == mu.mem_read(style + flags[1], 1) == b"\1" and struct.unpack("<f", mu.mem_read(style + flags[2] + 4, 4))[0] == (24.0 if O["btn_new"] else 8.0)
+def children(d): return struct.unpack_from("<Q", d, 0x48)[0]  # of a list too long to be inline
+if not O["btn_new"]: assert children(d) == 3
+else: assert len([x for x in seen if isinstance(x, bytes)]) == 2 and children(seen[-2]) == 3  # one block, in the page
 print("settings tab: content: OK")
 if alt:  # second tab: from its own entry in Discord's jump table, then page 0 again
     call(E["t_page_themes"])
-    for start, want in ((O["page_alt_case"], ["Themes (1 active)"]), (O["page_case"], ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"])):
+    for start, want in ((O["page_alt_case"], ["Themes (1 active)", "One", "by me"]), (O["page_case"], ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"])):
         seen.clear(); mu.reg_write(UC_X86_REG_RSP, frame - 0x400); mu.reg_write(UC_X86_REG_RBP, frame); mu.reg_write(UC_X86_REG_RSI, out)
         mu.emu_start(B + start, B + O["page_call"] + 5, count=2000000)
-        assert R(UC_X86_REG_RIP) == B + O["page_call"] + 5 and [x[1] for x in seen[:-1]] == want, seen
+        assert R(UC_X86_REG_RIP) == B + O["page_call"] + 5 and texts() == want, seen
+        if O["btn_new"] and len(want) == 3 and want[1] == "One":
+            got = [x for x in seen if isinstance(x, tuple) and x[0] == "button"]; divs = [x for x in seen if isinstance(x, bytes)]
+            assert [x[1:4] for x in got] == [("bp-create-", "Create", 0), ("bp-open-é.css", "Open", 1), ("bp-delete-one.css", "Delete", 2)], got
+            assert len(divs) == 5 and len({x[1] for x in got}) == 3  # two rows, two blocks, the page
+            # Discord calls the handler as Rc<dyn Fn>: count, count, payload; table: drop, size, align, ..., call
+            for x, action in zip(got, ("create|", "open|é.css", "delete|one.css")):
+                assert q(x[4]) == q(x[4] + 8) == 1 << 40 and q(x[5] + 16) == 8
+                call(q(x[5] + 0x28), x[4] + 16, 0, 0, 0); assert string(call(E["t_action"]), len(action.encode())) == action
+            print("buttons: id, label, look, click: OK")
     print("Themes tab: section, icon, label, visibility, content: OK")
 else: print("no Themes tab for this version")

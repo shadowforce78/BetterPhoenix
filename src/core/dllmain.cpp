@@ -8,10 +8,10 @@
 #include "effects.hpp"
 #include "glass.hpp"
 #include "host.hpp"
+#include "manager.hpp"
 #include "page.hpp"
 #include "theme.hpp"
 #include "ui.hpp"
-#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -159,33 +159,9 @@ std::string folder(const wchar_t *name)
 // content of the Themes tab
 std::vector<PageLine> about_themes(const std::vector<ThemeInfo> &themes, const std::string &reloaded)
 {
-    const size_t active = (size_t)std::count_if(themes.begin(), themes.end(), [](const ThemeInfo &t) { return t.enabled; });
-    std::vector<PageLine> v{{bp::kTextHeading, "Themes (" + std::to_string(active) + " active)"}};
     if (!g_themes)
-    {
-        v.push_back({bp::kTextBody, "Not available for this version of Discord, see betterphoenix.log."});
-        return v;
-    }
-    v.push_back({bp::kTextBody, "Hot reload is on: add, edit, rename or delete a .css file and Discord follows."});
-    v.push_back({bp::kTextSmall, "Folder: " + folder(L"themes")});
-    if (!reloaded.empty())
-        v.push_back({bp::kTextSmall, "Last reload at " + reloaded + (g_applied.empty() ? ", waiting for Discord." : ", " + g_applied + ".")});
-    if (themes.empty())
-        v.push_back({bp::kTextBody, "No themes installed. Drop a BetterDiscord .theme.css file in the folder, or run: BetterPhoenix.exe --theme <link>"});
-    for (auto &t : themes)
-    {
-        v.push_back({bp::kTextTitle, t.name + (t.version.empty() ? "" : " " + t.version) + (t.enabled ? "" : " (disabled)")});
-        v.push_back({bp::kTextSmall, (t.author.empty() ? "" : "By " + t.author + ". ") + t.file +
-                                         (t.enabled ? ": " + std::to_string(t.direct) + " colours set by name, " + std::to_string(t.mapped) + " deduced." +
-                                                          (t.picture.empty() ? "" : " P" + t.picture.substr(1) + ".")
-                                                    : ": remove the _ in front of its name to enable it.")});
-    }
-    if (!themes.empty())
-    {
-        v.push_back({bp::kTextSmall, "Put _ in front of the name of a file to disable it. If several are active, the last one in alphabetical order wins."});
-        v.push_back({bp::kTextSmall, "Colours and background picture only: fonts and layout are ignored."});
-    }
-    return v;
+        return {{bp::kTextHeading, "Themes"}, {bp::kTextBody, "Not available for this version of Discord, see betterphoenix.log."}};
+    return manager_page(themes, reloaded.empty() ? "" : "Last change at " + reloaded + (g_applied.empty() ? ", waiting for Discord." : ", " + g_applied + "."));
 }
 
 // content of the main tab
@@ -240,10 +216,20 @@ void show(const std::vector<ModInfo> *mods, const std::vector<ThemeInfo> *themes
 }
 
 // Discord's thread, between two messages: the only place where its themes may be computed again
-constexpr UINT kRefresh = WM_APP + 1;
+constexpr UINT kRefresh = WM_APP + 1, kRedraw = WM_APP + 2; // kRedraw: only the content of our tabs changed
 LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     static int tries;
+    static bool translucent;
+    if (m == kRedraw || (m == WM_TIMER && wp == 2))
+    {
+        std::string why;
+        if (g_state == kDone && theme_refresh(why, translucent))
+            KillTimer(w, 2), InvalidateRect(g_discord, nullptr, FALSE);
+        else
+            SetTimer(w, 2, 100, nullptr);
+        return 0;
+    }
     if (m == kRefresh || m == WM_TIMER)
     {
         if (m == kRefresh)
@@ -253,6 +239,7 @@ LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
         const bool glass = g_state == kDone && glass_open((uint64_t)g_exe);
         if (g_state == kDone && theme_refresh(why, glass))
         {
+            translucent = glass;
             if (glass)
                 why += ", with a picture";
             else
@@ -278,6 +265,7 @@ DWORD WINAPI themes_thread(void *)
     std::vector<ThemeInfo> found;
     HANDLE h = INVALID_HANDLE_VALUE;
     glass_start(g_o, g_discord, log_line, [] { PostMessageW(g_messages, kRefresh, 0, 0); });
+    manager_start(g_dir, g_discord, [] { show(nullptr, nullptr, nullptr), PostMessageW(g_messages, kRedraw, 0, 0); }, log_line);
     for (;;)
     {
         if (theme_scan(dir, found, log_line))
@@ -311,6 +299,8 @@ DWORD WINAPI mods_thread(void *)
             ui_init(g_o, (uint64_t)g_exe, g_cave, host_click);
             if (!page_init(g_o, (uint64_t)g_exe, g_cave))
                 log_line("settings tab not available for this version of Discord");
+            else if (!page_has_buttons())
+                log_line("no buttons in the settings tabs for this version of Discord");
             std::error_code ec;
             std::filesystem::create_directories(g_dir / L"themes", ec);
             std::string why;

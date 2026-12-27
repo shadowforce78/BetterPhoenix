@@ -17,7 +17,7 @@ Windows 10 or later, 64-bit.
 1. Download the latest zip from the Releases page and extract it anywhere.
 2. Open Discord.
 3. Run `BetterPhoenix.exe`. Buttons added by mods appear at the very bottom of the server list.
-4. Open the user settings: the **BetterPhoenix** tab, at the bottom of the list, shows the version and the loaded mods. The **Themes** tab below it lists the themes.
+4. Open the user settings: the **BetterPhoenix** tab, at the bottom of the list, shows the version and the loaded mods. The **Themes** tab below it creates, downloads, edits, enables and disables themes.
 
 Nothing on disk is changed in Discord's folder. Restarting Discord removes everything, so run `BetterPhoenix.exe` again
 after a restart, or keep it running in the background:
@@ -48,13 +48,10 @@ phoenix.ui.addServerButton({
 
 ## Themes
 
-BetterDiscord themes can be imported from a link or a file:
+In Discord's settings, open the **Themes** tab to create your own theme, or to add a BetterDiscord theme from its link.
+Themes can be edited, enabled, disabled and deleted there, and Discord changes right away.
 
-```
-BetterPhoenix.exe --theme https://example.com/my.theme.css
-```
-
-Their colours and their background picture are applied. Phoenix has no web page, so fonts and layout are ignored. See **[Themes](docs/themes.md)**.
+For BetterDiscord themes, the colours and the background picture are applied. Phoenix has no web page, so fonts and layout are ignored. See **[Themes](docs/themes.md)**.
 
 ## Troubleshooting
 

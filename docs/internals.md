@@ -24,7 +24,10 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
-| `src/core/page.cpp` | the *BetterPhoenix* and *Themes* tabs in the user settings |
+| `src/core/page.cpp` | the *BetterPhoenix* and *Themes* tabs in the user settings: text and buttons |
+| `src/core/manager.cpp` | what the *Themes* tab shows, and what its buttons do |
+| `src/core/dialogs.cpp` | the small windows of the manager: text, colour, file |
+| `src/common/theme_edit.hpp` | the block that the theme editor writes in a `.css` file |
 | `src/core/host.cpp` | mod engine, on QuickJS-ng |
 | `src/core/prelude.js` | builds the `phoenix` object that mods see |
 | `src/core/effects.cpp` | image rain |
@@ -95,6 +98,14 @@ The *Themes* tab does the same with page 25, *Phoenix Dev*, which is already in 
 developers. Opening it loads nothing and sends no event either, like page 0. Three more patches: its label, a stub at the
 start of the filter that answers "visible" for this page only, and its content, which sets a flag and jumps to the content
 of page 0. `hook_page` reads the flag to know which text to draw.
+
+The buttons are Discord's own button component. `hook_page` calls its constructor with an id and a label, sets three fields
+(click handler, look, size), and turns it into an element. The handler is a `Rc<dyn Fn>` that we lay out ourselves: a count
+that starts far from zero, so that Discord never frees it, and a table whose call entry is our function. That function only
+queues the click. The manager's own thread opens the windows, changes the files of the `themes` folder, and the hot
+reload does the rest. Downloads are done by `BetterPhoenix.exe --theme`, started without a window: the DLL has no network code.
+
+The buttons are optional too: without them, the tab only has text.
 
 The tabs are optional. If any address of the first one is missing, they are all saved as zero, the loader says which step
 failed, and the buttons are installed without tabs. If only the second page is missing, the themes are listed in the first tab.
@@ -167,6 +178,12 @@ For the settings tab:
 - the text styles must have the expected names, and the text component the expected size;
 - the two `flex` functions must write to neighbouring fields.
 
+For the buttons of the tabs:
+
+- the constructor must match once and set the handler, look, size and *disabled* fields where we expect them
+- many copies of `on_click` must write to the same handler field
+- the conversion to an element must take a value of the same size and name the type `mana_gpui::components::button::Button`
+
 For the picture behind Discord:
 
 - the setter must hand the window over to code of `window.rs` that names `SetWindowCompositionAttribute`
@@ -220,9 +237,9 @@ Python with `pefile` and `capstone` is enough. Scanning the 330 MB of code is mu
 | Test | Covers | Runs in CI |
 |---|---|---|
 | `tests/host_test.cpp` | mod engine: isolation, limits, timers, storage, reload | yes |
-| `tests/css_test.cpp` | theme files: colours, cascade, variables, damaged files, `@import` | yes |
+| `tests/css_test.cpp` | theme files: colours, cascade, variables, damaged files, `@import`, theme editor | yes |
 | `tests/locate_test.cpp` | address search on a real executable | no |
-| `tests/emulate.py` | compiled button, settings tab and theme code against Discord's own code, in the Unicorn emulator | no |
+| `tests/emulate.py` | compiled button, settings tab (clicks included) and theme code against Discord's own code, in the Unicorn emulator | no |
 
 The last two need a copy of `Discord.exe`, which cannot be distributed. Run them on Linux or WSL before changing
 `locate.hpp`, `patch.hpp`, `ui.cpp`, `page.cpp` or `theme.cpp`:
