@@ -1,6 +1,6 @@
 // The picture of a theme, behind Discord.
 // Discord draws its window on a transparent surface when its own setting says so. Two steps:
-//  1. themes thread: our DirectComposition layer, with the picture, goes under Discord's in the same window
+//  1. themes thread: a window of ours, with the picture, goes right behind Discord's and follows it
 //  2. Discord's interface thread: its window becomes transparent, and the theme with translucent colours is published
 // Going back is the same in reverse.
 #pragma once

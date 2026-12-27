@@ -131,15 +131,15 @@ order, the format and that the table is filled. Themes are optional, like the se
 Discord's renderer can draw on a transparent surface: each frame it reads the "background appearance" of the window and
 clears with `0,0,0,0` instead of white. `glass.cpp` uses that, without any patch:
 
-1. The theme thread decodes the picture and puts it in a DirectComposition layer of Discord's window. A window has two
-   places for such layers, over and under. Ours is under. If the place over is free, Discord does not draw the way we
-   think and nothing is done.
+1. The theme thread decodes the picture and shows it in a window of ours, right behind Discord's: same place, same size,
+   never in the taskbar, and it takes no click. It cannot be a layer inside Discord's window: Discord already uses both
+   DirectComposition places, over and under.
 2. On Discord's thread, `glass_open` calls Discord's own `set_background_appearance(window, 1)`. The window state comes
    from `GWLP_USERDATA`, as in Discord's window procedure, and must contain the handle of that very window.
 3. `theme_refresh` publishes the second table that `theme_scan` prepared, where the large backgrounds are translucent.
 
-Without a picture, the opaque table is published first, the windows become opaque, then the layers go. New windows and
-size changes are followed with `SetWinEventHook`. Theme files are untrusted: a picture can only be a plain file name in
+Without a picture, the opaque table is published first, the windows become opaque, then our windows go. New windows, moves
+and size changes are followed with `SetWinEventHook`, and the order of the windows is checked every second. Theme files are untrusted: a picture can only be a plain file name in
 the themes folder.
 
 `css.cpp` is a small CSS reader: comments, nested blocks, the cascade for selectors that target the whole page, `var()`
@@ -187,7 +187,7 @@ A signature must match exactly once. Otherwise the search stops and names the st
 | Discord | Build id | Result |
 |---|---|---|
 | 2.0.101989 | `061fbae0-21f07000` | reference build for the emulator tests |
-| 2.0.102170 | `cd130163-21f0d000` | found automatically, works, settings tab included; themes checked in the emulator |
+| 2.0.102170 | `cd130163-21f0d000` | found automatically, works, settings tabs and theme colours included; background picture included |
 
 Between these two versions the server list code stayed at the same addresses and only data moved. The signatures have
 not yet faced an update that recompiles this code differently.

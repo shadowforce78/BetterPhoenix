@@ -62,7 +62,7 @@ def build(version=None):
         cxx.append(f"-DBP_VERSION={version}")
     run(*cxx, "-shared", "-o", ROOT / "betterphoenix.dll",
         *(src / "core" / f for f in ("dllmain.cpp", "ui.cpp", "page.cpp", "theme.cpp", "css.cpp", "glass.cpp", "host.cpp", "effects.cpp")), *objects,
-        "-luser32", "-lgdi32", "-lole32", "-lwindowscodecs", "-ld3d11", "-ldcomp")
+        "-luser32", "-lgdi32", "-lole32", "-lwindowscodecs", "-ld3d11", "-ldcomp", "-ldwmapi")
     run(*cxx, "-municode", "-o", ROOT / "BetterPhoenix.exe", src / "loader" / "main.cpp", "-luser32", "-lwinhttp")
     for junk in ("betterphoenix.lib", "betterphoenix.pdb", "BetterPhoenix.pdb"):
         (ROOT / junk).unlink(missing_ok=True)

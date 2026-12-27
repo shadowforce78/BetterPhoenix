@@ -4,7 +4,9 @@
 #include <cmath>
 #include <d3d11.h>
 #include <dcomp.h>
+#include <dwmapi.h>
 #include <mutex>
+#include <utility>
 #include <vector>
 #include <wincodec.h>
 
@@ -13,6 +15,7 @@ namespace
 {
 constexpr UINT kMaxPicture = 2560;   // longest side once decoded: 16 MB of video memory at most for a 16:10 picture
 constexpr UINT kMaxSource = 16384;   // same limit for the file, before anything is allocated
+constexpr const wchar_t *kClass = L"BetterPhoenixPicture";
 constexpr LONG kMinWidth = 400, kMinHeight = 300; // smaller windows are menus and tooltips
 template <class T> void drop(T *&p)
 {
@@ -30,10 +33,12 @@ std::function<void()> g_changed;
 // ---- themes thread only
 struct Layer
 {
-    HWND window;
+    HWND window, back; // Discord's, and ours right behind it
     IDCompositionTarget *target;
-    IDCompositionVisual *visual;
-    LONG w, h;
+    IDCompositionVisual *root, *visual; // the root cuts the corners, the other one has the picture
+    IDCompositionRectangleClip *clip;
+    RECT at;
+    bool shown;
 };
 ID3D11Device *g_d3d;
 ID3D11DeviceContext *g_context;
@@ -139,17 +144,52 @@ bool upload(const std::vector<uint32_t> &px, UINT w, UINT h)
     return true;
 }
 
-// Covers the window and keeps the proportions, as "background-size: cover" does
+// What the window shows on screen, without the invisible borders Windows gives it. false: nothing to see
+bool area(HWND w, RECT &r)
+{
+    DWORD cloaked = 0; // on another virtual desktop
+    POINT o{};
+    RECT seen, client;
+    if (!IsWindowVisible(w) || IsIconic(w) || (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked) ||
+        !GetClientRect(w, &client) || !ClientToScreen(w, &o))
+        return false;
+    OffsetRect(&client, o.x, o.y);
+    if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &seen, sizeof seen)))
+        seen = client;
+    return IntersectRect(&r, &client, &seen);
+}
+
+// Keeps our window right behind Discord's, with the same size. The picture covers it and keeps its proportions, as
+// "background-size: cover" does. true when DirectComposition has something to commit.
 bool place(Layer &l)
 {
     RECT r;
-    if (!GetClientRect(l.window, &r) || r.right < 1 || r.bottom < 1 || (r.right == l.w && r.bottom == l.h))
+    const bool show = area(l.window, r);
+    if (!show)
+    {
+        if (l.shown)
+            ShowWindow(l.back, SW_HIDE);
+        l.shown = false;
         return false;
-    l.w = r.right, l.h = r.bottom;
-    const float k = std::max((float)l.w / (float)g_w, (float)l.h / (float)g_h);
-    const D2D_MATRIX_3X2_F m{{{k, 0, 0, k, ((float)l.w - k * (float)g_w) / 2, ((float)l.h - k * (float)g_h) / 2}}};
-    l.visual->SetTransform(m);
-    return true;
+    }
+    const LONG w = r.right - r.left, h = r.bottom - r.top;
+    const bool sized = w != l.at.right - l.at.left || h != l.at.bottom - l.at.top;
+    if (sized)
+    {
+        const float k = std::max((float)w / (float)g_w, (float)h / (float)g_h);
+        const D2D_MATRIX_3X2_F m{{{k, 0, 0, k, ((float)w - k * (float)g_w) / 2, ((float)h - k * (float)g_h) / 2}}};
+        l.visual->SetTransform(m);
+        // Windows 11 rounds the corners of Discord's window: ours must not stick out
+        const UINT dpi = GetDpiForWindow(l.window);
+        const float c = IsZoomed(l.window) ? 0 : 8.0f * (float)(dpi ? dpi : 96) / 96;
+        l.clip->SetLeft(0.0f), l.clip->SetTop(0.0f), l.clip->SetRight((float)w), l.clip->SetBottom((float)h);
+        l.clip->SetTopLeftRadiusX(c), l.clip->SetTopLeftRadiusY(c), l.clip->SetTopRightRadiusX(c), l.clip->SetTopRightRadiusY(c);
+        l.clip->SetBottomLeftRadiusX(c), l.clip->SetBottomLeftRadiusY(c), l.clip->SetBottomRightRadiusX(c), l.clip->SetBottomRightRadiusY(c);
+    }
+    if (!l.shown || !EqualRect(&r, &l.at) || GetWindow(l.window, GW_HWNDNEXT) != l.back)
+        SetWindowPos(l.back, l.window, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | SWP_NOSENDCHANGING);
+    l.at = r, l.shown = true;
+    return sized;
 }
 
 // The state of a window, as Discord's own window procedure finds it. Null unless it holds the handle of that window.
@@ -162,6 +202,14 @@ uint64_t *state(HWND w, uint8_t &kind)
                     ReadProcessMemory(me, (void *)(inner + g_o.glass_hwnd), &handle, 8, nullptr) && handle == (uint64_t)w &&
                     ReadProcessMemory(me, (void *)(inner + g_o.glass_kind), &kind, 1, nullptr) && kind <= 4;
     return ok ? p : nullptr;
+}
+
+void detach(Layer &l)
+{
+    drop(l.clip), drop(l.visual), drop(l.root), drop(l.target);
+    if (l.back)
+        DestroyWindow(l.back);
+    l.back = nullptr;
 }
 
 bool eligible(HWND w)
@@ -183,33 +231,44 @@ bool eligible(HWND w)
     return false;
 }
 
+// Discord already uses both DirectComposition places of its window, over and under: the picture has its own window.
 bool attach(HWND w)
 {
-    // A window has two places for DirectComposition: over and under. Ours is under, which only makes sense if Discord
-    // has the other one. If it is free, Discord draws in another way and our picture would cover it.
-    IDCompositionTarget *t = nullptr;
-    HRESULT r = g_device->CreateTargetForHwnd(w, TRUE, &t);
-    if (SUCCEEDED(r))
+    if (!(GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP))
     {
-        drop(t);
         if (!g_refused)
             fail("this Discord does not draw its window with DirectComposition", S_OK);
         g_refused = true;
         return false;
     }
-    Layer l{w, nullptr, nullptr, 0, 0};
-    r = g_device->CreateTargetForHwnd(w, FALSE, &l.target);
+    Layer l{};
+    l.window = w;
+    l.back = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, kClass, L"", WS_POPUP | WS_DISABLED, 0, 0,
+                             1, 1, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    HRESULT r = l.back ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+    const BOOL still = TRUE; // no animation when it appears or goes
+    if (SUCCEEDED(r))
+        DwmSetWindowAttribute(l.back, DWMWA_TRANSITIONS_FORCEDISABLED, &still, sizeof still),
+            r = g_device->CreateTargetForHwnd(l.back, TRUE, &l.target);
+    if (SUCCEEDED(r))
+        r = g_device->CreateVisual(&l.root);
     if (SUCCEEDED(r))
         r = g_device->CreateVisual(&l.visual);
     if (SUCCEEDED(r))
+        r = g_device->CreateRectangleClip(&l.clip);
+    if (SUCCEEDED(r))
         r = l.visual->SetContent(g_surface);
     if (SUCCEEDED(r))
-        r = l.target->SetRoot(l.visual);
+        r = l.root->SetClip(l.clip);
+    if (SUCCEEDED(r))
+        r = l.root->AddVisual(l.visual, TRUE, nullptr);
+    if (SUCCEEDED(r))
+        r = l.target->SetRoot(l.root);
     if (FAILED(r))
     {
-        drop(l.visual), drop(l.target);
+        detach(l);
         if (!g_refused)
-            fail("no room behind Discord's window", r);
+            fail("no window for the picture", r);
         g_refused = true;
         return false;
     }
@@ -217,13 +276,6 @@ bool attach(HWND w)
     place(l);
     g_layers.push_back(l);
     return true;
-}
-
-void detach(Layer &l)
-{
-    if (l.target)
-        l.target->SetRoot(nullptr);
-    drop(l.visual), drop(l.target);
 }
 
 void publish()
@@ -258,7 +310,8 @@ void update()
 }
 void CALLBACK event(HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG child, DWORD, DWORD)
 {
-    if (w && object == OBJID_WINDOW && child == CHILDID_SELF && GetAncestor(w, GA_PARENT) == GetDesktopWindow())
+    wchar_t c[32];
+    if (w && object == OBJID_WINDOW && child == CHILDID_SELF && (!GetClassNameW(w, c, 32) || !wcscmp(c, L"Zed::Window")))
         update();
 }
 
@@ -292,9 +345,14 @@ void glass_start(const bp::Offsets &o, HWND discord, std::function<void(const st
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (!o.glass_set)
         return;
-    const DWORD pid = GetCurrentProcessId();
-    SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, nullptr, event, pid, 0, WINEVENT_OUTOFCONTEXT);
-    SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, nullptr, event, pid, 0, WINEVENT_OUTOFCONTEXT);
+    WNDCLASSW c{};
+    c.lpfnWndProc = DefWindowProcW, c.hInstance = GetModuleHandleW(nullptr), c.lpszClassName = kClass;
+    RegisterClassW(&c);
+    // opened, closed, hidden; moved or resized; brought to the front; minimised; moved to another virtual desktop
+    for (auto [from, to] : {std::pair<DWORD, DWORD>{EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE}, {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
+                            {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND}, {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
+                            {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED}})
+        SetWinEventHook(from, to, nullptr, event, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
 }
 
 bool glass_show(const fs::path &picture)
@@ -346,6 +404,7 @@ DWORD glass_wait(HANDLE h, DWORD ms)
         DispatchMessageW(&m);
     if (g_closed && !g_layers.empty())
         clear();
+    update(); // the order of the windows can change without any event
     return n && r == WAIT_OBJECT_0 ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 }
 
