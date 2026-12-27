@@ -43,6 +43,21 @@ namespace bp
         uint32_t page_loc = 0;                                            // a &'static Location
         uint32_t page_any = 0, page_text = 0, page_child = 0;             // div -> element, text component, div.child(text)
         uint32_t page_flex = 0, page_col = 0, page_gap = 0;               // div styles
+        // Second tab, "Themes": a page only Discord's developers see. Optional: page_alt is 0 without it.
+        uint32_t page_alt = 0, page_alt_label = 0, page_alt_case = 0; // number, label code, content code
+        uint32_t page_case = 0, page_visible = 0;                     // content code of page 0, visible(page, flags)
+        // Custom themes. Optional too.
+        uint32_t theme_lea1 = 0, theme_lea2 = 0, theme_lea3 = 0;       // lea reg, [theme table]
+        uint32_t theme_table = 0, theme_size = 0, theme_once = 0;      // four themes, and "0 = filled"
+        uint32_t theme_names = 0, theme_colors = 0;                    // sorted { pointer, length }
+        uint32_t theme_json = 0, theme_json_size = 0;                  // the file the table is filled from
+        uint32_t theme_skip = 0;                                       // jne: "this window already has this theme"
+        uint32_t theme_current = 0, theme_set = 0, theme_refresh = 0;  // (app), (id, app), (app)
+        uint32_t theme_id_off = 0, theme_mix_off = 0;                  // in the current theme; mix is 2 without gradient
+        uint32_t theme_call = 0, theme_rail = 0;                       // drawing of the server list, its third argument leads to app
+        // Translucent windows. Optional too: glass_set is 0 without it.
+        uint32_t glass_set = 0;                   // set_background_appearance(&window, kind): 0 opaque, 1 transparent
+        uint32_t glass_kind = 0, glass_hwnd = 0;  // position of both in the state of a window
         std::vector<std::string> icons;
     };
 
@@ -65,11 +80,25 @@ namespace bp
                 o = p;
             else
                 std::swap(err_, page_err_);
+            p = o;
+            if (themes(p))
+                o = p;
+            else
+                std::swap(err_, theme_err_);
+            p = o;
+            if (glass(p))
+                o = p;
+            else
+                std::swap(err_, glass_err_);
             return true;
         }
         const std::string &error() const { return err_; }
         // why the settings tab is not available, empty when it is
         const std::string &page_error() const { return page_err_; }
+        // same thing for custom themes
+        const std::string &theme_error() const { return theme_err_; }
+        // same thing for the picture behind Discord
+        const std::string &glass_error() const { return glass_err_; }
 
     private:
         struct Section
@@ -81,7 +110,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_;
+        std::string err_, page_err_, theme_err_, glass_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -482,20 +511,23 @@ namespace bp
             if (vt.size() != 1 || !called)
                 return fail("settings visibility: " + count(vt));
             o.page_filter = vt[0] + 5;
+            o.page_visible = vf[0];
 
             // content: jump table by page; page 0 is into_any(div())
             std::vector<uint32_t> cc;
+            uint32_t cases = 0, current = 0; // jump table, position of the page number in the view
             for (uint32_t x : scan("48 8D 15 ?? ?? ?? ?? 48 8D 8D ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 8D 95 ?? ?? ?? ?? 48 89 F1 E8 ?? ?? ?? ?? 90 E9"))
                 if (location(rel(x, 3, 7)).ends_with("\\settings\\user\\host\\section.rs"))
                 {
                     const uint32_t f = function(x);
                     for (uint32_t d : scan("0F B6 83 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 48 63 04 81 48 01 C8 FF E0", f, x))
                         if (uint32_t t = rel(d + 7, 3, 7); t + get<int32_t>(t) == x)
-                            cc.push_back(x);
+                            cc.push_back(x), cases = t, current = get<uint32_t>(d + 3);
                 }
             if (cc.size() != 1)
                 return fail("settings content: " + count(cc));
             o.page_loc = rel(cc[0], 3, 7);
+            o.page_case = cc[0];
             o.page_call = cc[0] + 30;
             o.page_any = rel(o.page_call, 1, 5);
 
@@ -540,6 +572,188 @@ namespace bp
             }
             if (st.size() != 1)
                 return fail("settings layout: " + count(st));
+
+            // second tab: "Phoenix Dev", in the last section. Like page 0, opening it must load nothing and report nothing.
+            uint32_t load = 0;
+            for (uint32_t x : scan("41 0F B6 86 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 48 63 04 81 48 01 C8 FF E0"))
+                if (get<uint32_t>(x + 4) == current)
+                    load = load ? ~0u : rel(x + 8, 3, 7);
+            for (char c : str(get<uint64_t>(last + 0x30), get<uint64_t>(last + 0x38)))
+            {
+                const uint32_t p = (uint8_t)c, label = lt + get<int32_t>(lt + 4 * p), at = cases + get<int32_t>(cases + 4 * p);
+                if (load && load != ~0u && str(base_ + rel(label, 3, 7), 11) == "Phoenix Dev" &&
+                    scan("48 8D 05 ?? ?? ?? ?? 48 8D 4C 24 30 48 89 01 48 C7 41 08 0B 00 00 00", label, label + 23).size() == 1 &&
+                    get<uint32_t>(at) == 0xe8f98948 && get<int32_t>(load + 4 * p) == get<int32_t>(load))
+                    o.page_alt = p, o.page_alt_label = label, o.page_alt_case = at;
+            }
+            return true;
+        }
+        // Discord's own function that makes a window opaque or transparent; nothing is patched for it
+        bool glass(Offsets &o)
+        {
+            const auto set = scan("48 83 EC 38 89 D0 48 8B 11 88 82 ?? ?? 00 00 48 8B 8A ?? ?? 00 00 8B 92 ?? ?? 00 00 0F B6 C0 4C 8D 05");
+            if (set.size() != 1)
+                return fail("window transparency: " + count(set));
+            o.glass_kind = get<uint32_t>(set[0] + 11), o.glass_hwnd = get<uint32_t>(set[0] + 18);
+            // 1: it hands the window over to the code that calls SetWindowCompositionAttribute
+            const auto jump = scan("45 31 C0 48 83 C4 38 E9", set[0], set[0] + 0x60);
+            const uint32_t accent = jump.size() == 1 ? rel(jump[0] + 7, 1, 5) : 0;
+            bool named = false, located = false;
+            for (uint32_t x : accent ? scan("48 8D 0D ?? ?? ?? ??", accent, accent + 0x180) : std::vector<uint32_t>())
+            {
+                const uint32_t to = rel(x, 3, 7);
+                named |= str(base_ + to, 30) == std::string_view("SetWindowCompositionAttribute", 30);
+                located |= location(to).ends_with("gpui_platform_windows/src\\window.rs");
+            }
+            if (!named || !located)
+                return fail("window transparency: unexpected code");
+            // 2: the function that draws a window reads the same byte, and gives it to the renderer
+            int draws = 0;
+            for (uint32_t x : scan("45 0F B6 8F ?? ?? 00 00 48 8D 4D ?? 48 89 F2 49 89 F8 E8"))
+                if (const uint32_t f = function(x); f && get<uint32_t>(x + 4) == o.glass_kind)
+                    for (uint32_t y : scan("48 8D 0D ?? ?? ?? ??", x, x + 0x60))
+                        draws += location(rel(y, 3, 7)).ends_with("gpui_platform_windows/src\\window.rs");
+            if (draws != 1)
+                return fail("window transparency: not used by the drawing code");
+            o.glass_set = set[0];
+            return true;
+        }
+        bool themes(Offsets &o)
+        {
+            // the three functions that read the theme table; all of them first check that it is filled
+            constexpr const char *kOnce = "8B 05 ?? ?? ?? ?? 85 C0 75 ?? ";
+            auto one = [&](const char *sig, uint32_t from, uint32_t to) -> uint32_t
+            {
+                auto m = scan((std::string(kOnce) + sig).c_str(), from, to);
+                return m.size() == 1 ? m[0] : 0;
+            };
+            const uint32_t a = one("0F B6 C3 48 69 C0 ?? ?? 00 00 48 8D 0D ?? ?? ?? ?? 48 01 C8 48 83 C0 60 48 83 C4 20 5B C3", 0, 0);
+            const uint32_t b = !a ? 0 : one("0F B6 C3 48 69 C8 ?? ?? 00 00 48 8D 05 ?? ?? ?? ?? 48 01 C8 48 83 C4 20 5B C3", a, a + 0x4000);
+            const uint32_t c = !a ? 0 : one("40 0F B6 C7 48 8D 0D ?? ?? ?? ?? 44 0F B6 0C 08 48 8D 0D ?? ?? ?? ?? 4C 63 04 81 49 01 C8 0F B6 C3 "
+                                            "48 69 C0 ?? ?? 00 00 48 8D 15 ?? ?? ?? ?? 48 01 C2", a, a + 0x4000);
+            if (!a || !b || !c)
+                return fail("theme table: a reader is missing");
+            o.theme_lea1 = a + 20, o.theme_lea2 = b + 20, o.theme_lea3 = c + 50;
+            o.theme_table = rel(o.theme_lea1, 3, 7);
+            o.theme_once = rel(a, 2, 6);
+            o.theme_size = get<uint32_t>(a + 16);
+            if (o.theme_size < 0x400 || o.theme_size > 0x4000 || o.theme_size != get<uint32_t>(b + 16) || o.theme_size != get<uint32_t>(c + 46) ||
+                rel(o.theme_lea2, 3, 7) != o.theme_table || rel(o.theme_lea3, 3, 7) != o.theme_table || rel(b, 2, 6) != o.theme_once ||
+                rel(c, 2, 6) != o.theme_once)
+                return fail("theme table: the readers disagree");
+            // header 0x60, colours, saturation, id
+            o.theme_colors = (o.theme_size - 0x68) / 4;
+
+            // names of the colours: the one sorted table with exactly that many entries
+            const Section *r = section(".rdata");
+            auto name = [&](uint32_t rva) -> std::string_view
+            {
+                const auto n = get<uint64_t>(rva + 8);
+                const auto s = n < 100 ? str(get<uint64_t>(rva), n) : std::string_view();
+                return s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_") == s.npos ? s : std::string_view();
+            };
+            for (uint32_t x = r->rva; x + 16 <= r->rva + r->rsize; x += 8)
+            {
+                if (get<uint64_t>(x + 8) != 19 || name(x) != "background-base-low")
+                    continue;
+                uint32_t f = x, e = x;
+                while (!name(f - 16).empty() && name(f - 16) < name(f))
+                    f -= 16;
+                while (!name(e + 16).empty() && name(e) < name(e + 16))
+                    e += 16;
+                if ((e - f) / 16 + 1 == o.theme_colors)
+                {
+                    // the exe has several copies of this table
+                    for (uint32_t i = 0; o.theme_names && i < o.theme_colors; i++)
+                        if (name(o.theme_names + 16 * i) != name(f + 16 * i))
+                            return fail("theme colours: two different tables of names");
+                    o.theme_names = f;
+                }
+            }
+            if (!o.theme_names)
+                return fail("theme colours: no table of " + std::to_string(o.theme_colors) + " names");
+
+            // the embedded file: the core compares it with the table before it changes anything
+            constexpr std::string_view kStart = "{\n  \"name\": \"Mana\",";
+            const char *d = (const char *)f_ + r->raw, *end = d + r->rsize;
+            const char *j = std::search(d, end, std::boyer_moore_horspool_searcher(kStart.begin(), kStart.end()));
+            if (j == end)
+                return fail("embedded themes not found");
+            const std::string_view rest(j, (size_t)(end - j));
+            const size_t stop = rest.find("\n}");
+            if (stop == rest.npos || stop > (2 << 20))
+                return fail("embedded themes: unexpected size");
+            o.theme_json = r->rva + (uint32_t)(j - d), o.theme_json_size = (uint32_t)stop + 2;
+
+            // appearance settings of a window: "same id and no gradient: nothing to do"
+            auto m = scan("48 89 D9 E8 ?? ?? ?? ?? 40 38 B0 ?? ?? 00 00 75 11 48 89 D9 E8 ?? ?? ?? ?? 80 B8 ?? ?? 00 00 02 74 ?? 89 F1 48 89 DA E8");
+            if (m.size() != 1)
+                return fail("theme of a window: " + count(m));
+            o.theme_id_off = get<uint32_t>(m[0] + 11), o.theme_mix_off = get<uint32_t>(m[0] + 27);
+            o.theme_skip = m[0] + 15;
+            o.theme_current = rel(m[0] + 3, 1, 5);
+            o.theme_set = rel(m[0] + 39, 1, 5);
+            const uint32_t window = function(m[0]);
+            // set: theme(id), then a jump to code of theme.rs
+            if (rel(m[0] + 20, 1, 5) != o.theme_current || !window ||
+                scan("56 48 83 EC 20 48 89 D6 E8 ?? ?? ?? ?? 48 89 F1 31 D2 49 89 C0 48 83 C4 20 5E E9", o.theme_set, o.theme_set + 31).size() != 1 ||
+                rel(o.theme_set + 8, 1, 5) != function(b))
+                return fail("theme of a window: unexpected code");
+            bool named = false;
+            for (uint32_t x : scan("48 8D 15 ?? ?? ?? ?? 48 89 F1 E8", o.theme_current, o.theme_current + 0x200))
+                named |= location(rel(x, 3, 7)).ends_with("mana-gpui/src\\theme.rs");
+            if (!named)
+                return fail("theme of a window: unexpected getter");
+
+            // the function that applies the appearance settings to every window
+            std::vector<uint32_t> all;
+            for (uint32_t x : scan("48 8B 17 48 8B 47 08 48 6B 4F 10 ?? 48 01 C1 48 89 45 ?? 48 89 45 ?? 48 89 55 ?? 48 89 4D ?? 48 8D 1D ?? ?? ?? ??"))
+                if (location(rel(x + 31, 3, 7)).ends_with("desktop-platform/src\\appearance.rs"))
+                    all.push_back(x);
+            if (all.size() != 1)
+                return fail("appearance settings: " + count(all));
+            o.theme_refresh = function(all[0]);
+            // it reaches the code above through one or two closures
+            auto calls = [&](uint32_t f, uint32_t size, auto &&self, int hops) -> bool
+            {
+                for (uint32_t x = f; x < f + size; x++)
+                    if (get<uint8_t>(x) == 0xe8)
+                    {
+                        const uint32_t t = rel(x, 1, 5);
+                        if (t == window || (hops && t != f && t > window - 0x400000 && t < window + 0x400000 && function(t) == t &&
+                                            self(t, 0x150, self, hops - 1)))
+                            return true;
+                    }
+                return false;
+            };
+            if (!o.theme_refresh || !calls(o.theme_refresh, 0x250, calls, 2))
+                return fail("appearance settings: unexpected code");
+
+            // drawing of the server list: called from one place. The same pass checks that nothing else reads the table.
+            o.theme_rail = function(o.loop_lea);
+            const Section *t = section(".text");
+            const uint8_t *p = f_ + t->raw;
+            std::vector<uint32_t> rail;
+            int reads = 0;
+            for (uint32_t i = 3; i + 4 <= t->rsize; i++)
+            {
+                int32_t v;
+                memcpy(&v, p + i, 4);
+                const uint32_t to = t->rva + i + 4 + (uint32_t)v;
+                if (to == o.theme_rail && p[i - 1] == 0xe8)
+                    rail.push_back(t->rva + i - 1);
+                else if (to - o.theme_table < o.theme_size * 4 && (p[i - 1] & 0xc7) == 5 &&
+                         std::string_view("\x8b\x8d\x63\xb6\x10\x28\x6f").find((char)p[i - 2]) != std::string_view::npos)
+                    reads++; // lea or load, relative to rip
+            }
+            if (rail.size() != 1)
+                return fail("server list: " + count(rail));
+            if (reads != 6) // three readers, and three calls to fill the table
+                return fail("theme table: " + std::to_string(reads) + " uses instead of 6");
+            o.theme_call = rail[0];
+            if (scan("4D 89 C6 48 89 95 ?? ?? ?? ?? 49 89 CF", o.theme_rail, o.theme_rail + 0x80).size() != 1 ||
+                scan("49 8B 36 48 89 F1 E8", o.theme_rail, o.theme_rail + 0x100).size() != 1)
+                return fail("server list: unexpected arguments");
             return true;
         }
         // file of a core::panic::Location
@@ -553,11 +767,15 @@ namespace bp
         X(text_call) X(text_fn) X(draw_call) X(draw_fn) X(vt_lea) X(vtable) X(items_off) X(tile_tag) X(default_icon)             \
             X(page_sec_lea1) X(page_sec_lea2) X(page_sec_lea3) X(page_sections) X(page_section_count) X(page_icon_lea)           \
                 X(page_icons) X(page_count) X(page_label) X(page_label_tail) X(page_filter) X(page_call) X(page_loc) X(page_any) \
-                    X(page_text) X(page_child) X(page_flex) X(page_col) X(page_gap)
+                    X(page_text) X(page_child) X(page_flex) X(page_col) X(page_gap) X(page_alt) X(page_alt_label) X(page_alt_case) X(page_case)         \
+                        X(page_visible) X(theme_lea1) X(theme_lea2) X(theme_lea3)    \
+                        X(theme_table) X(theme_size) X(theme_once) X(theme_names) X(theme_colors) X(theme_json) X(theme_json_size)   \
+                            X(theme_skip) X(theme_current) X(theme_set) X(theme_refresh) X(theme_id_off) X(theme_mix_off)            \
+                                X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 2\n";
+        std::string s = "betterphoenix 5\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -570,7 +788,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 2\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 5\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

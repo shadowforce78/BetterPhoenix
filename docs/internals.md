@@ -20,10 +20,11 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the patches: six for the buttons, seven for the settings tab |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, ten for the two settings tabs, five for the themes |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
-| `src/core/page.cpp` | the *BetterPhoenix* tab in the user settings |
+| `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
+| `src/core/page.cpp` | the *BetterPhoenix* and *Themes* tabs in the user settings |
 | `src/core/host.cpp` | mod engine, on QuickJS-ng |
 | `src/core/prelude.js` | builds the `phoenix` object that mods see |
 | `src/core/effects.cpp` | image rain |
@@ -90,8 +91,60 @@ reports nothing. BetterPhoenix takes this page over.
 Rust move does, so a value is used exactly once. The strings are of the `&'static str` kind, which Discord never frees.
 The mod thread prepares the text and publishes it as a whole; the interface thread only reads it.
 
-The tab is optional. If any of its addresses is missing, they are all saved as zero, the loader says which step failed,
-and the buttons are installed without the tab.
+The *Themes* tab does the same with page 25, *Phoenix Dev*, which is already in the last section but only shown to Discord's
+developers. Opening it loads nothing and sends no event either, like page 0. Three more patches: its label, a stub at the
+start of the filter that answers "visible" for this page only, and its content, which sets a flag and jumps to the content
+of page 0. `hook_page` reads the flag to know which text to draw.
+
+The tabs are optional. If any address of the first one is missing, they are all saved as zero, the loader says which step
+failed, and the buttons are installed without tabs. If only the second page is missing, the themes are listed in the first tab.
+
+## How themes work
+
+Discord's four built-in themes (dark, light, midnight, darker) are one static table, filled once at startup from a JSON
+file embedded in the exe. Each theme is a header, 752 colours as `0xRRGGBBAA`, a saturation and an id. The colours are
+sorted by name, and the names are those of the web client's CSS variables. That is what makes BetterDiscord themes
+usable.
+
+| Patch | Before | After |
+|---|---|---|
+| theme table (three functions) | address of the static table | pointer to the current table: Discord's, or our copy |
+| appearance settings of a window | nothing to do if the theme id is the same | always applied again |
+| drawing of the server list | called directly | a stub first saves the address of gpui's `App` |
+
+A theme change goes through three steps:
+
+1. `theme_scan` (theme thread) reads the files, computes the colours with `css.cpp`, and publishes a new copy of the
+   table. About 12 KB are lost each time, because Discord may keep pointers to the old copy.
+2. It posts a message to a hidden window that belongs to Discord's interface thread.
+3. `theme_refresh` runs there, between two messages. It calls the function Discord uses when the appearance settings
+   change, which gives every window its theme again.
+
+`App` lives in a `RefCell`. The stub saves the borrow counter along with the address: it must be -1 while Discord draws,
+and 0 when we use it. Otherwise nothing is called and the message is sent again later.
+
+Before anything is patched, `theme_init` compares the 3008 colours in memory with the embedded JSON. This proves the
+order, the format and that the table is filled. Themes are optional, like the settings tab.
+
+### Picture behind Discord
+
+Discord's renderer can draw on a transparent surface: each frame it reads the "background appearance" of the window and
+clears with `0,0,0,0` instead of white. `glass.cpp` uses that, without any patch:
+
+1. The theme thread decodes the picture and puts it in a DirectComposition layer of Discord's window. A window has two
+   places for such layers, over and under. Ours is under. If the place over is free, Discord does not draw the way we
+   think and nothing is done.
+2. On Discord's thread, `glass_open` calls Discord's own `set_background_appearance(window, 1)`. The window state comes
+   from `GWLP_USERDATA`, as in Discord's window procedure, and must contain the handle of that very window.
+3. `theme_refresh` publishes the second table that `theme_scan` prepared, where the large backgrounds are translucent.
+
+Without a picture, the opaque table is published first, the windows become opaque, then the layers go. New windows and
+size changes are followed with `SetWinEventHook`. Theme files are untrusted: a picture can only be a plain file name in
+the themes folder.
+
+`css.cpp` is a small CSS reader: comments, nested blocks, the cascade for selectors that target the whole page, `var()`
+and colour functions. Theme files are untrusted, so every recursion and expansion is bounded. `@import` is only followed
+by `BetterPhoenix.exe --theme`, over https, once. The DLL has no network code.
 
 ## Finding addresses
 
@@ -114,6 +167,19 @@ For the settings tab:
 - the text styles must have the expected names, and the text component the expected size;
 - the two `flex` functions must write to neighbouring fields.
 
+For the picture behind Discord:
+
+- the setter must hand the window over to code of `window.rs` that names `SetWindowCompositionAttribute`
+- the function that draws a window must read the same byte and give it to the renderer
+
+For themes:
+
+- the three readers must agree on the table, its size and its "filled" flag, and nothing else may use the table;
+- the size must match a sorted table of names that contains `background-base-low`;
+- the code that applies a window's theme must use the same getter twice, a setter that calls one of the readers, and be
+  reached from the function of `appearance.rs` that goes through the windows;
+- the function that draws the server list must have a single caller.
+
 A signature must match exactly once. Otherwise the search stops and names the step that failed.
 
 ### Tested versions
@@ -121,7 +187,7 @@ A signature must match exactly once. Otherwise the search stops and names the st
 | Discord | Build id | Result |
 |---|---|---|
 | 2.0.101989 | `061fbae0-21f07000` | reference build for the emulator tests |
-| 2.0.102170 | `cd130163-21f0d000` | found automatically, works, settings tab included |
+| 2.0.102170 | `cd130163-21f0d000` | found automatically, works, settings tab included; themes checked in the emulator |
 
 Between these two versions the server list code stayed at the same addresses and only data moved. The signatures have
 not yet faced an update that recompiles this code differently.
@@ -154,17 +220,18 @@ Python with `pefile` and `capstone` is enough. Scanning the 330 MB of code is mu
 | Test | Covers | Runs in CI |
 |---|---|---|
 | `tests/host_test.cpp` | mod engine: isolation, limits, timers, storage, reload | yes |
+| `tests/css_test.cpp` | theme files: colours, cascade, variables, damaged files, `@import` | yes |
 | `tests/locate_test.cpp` | address search on a real executable | no |
-| `tests/emulate.py` | compiled button and settings tab code against Discord's own code, in the Unicorn emulator | no |
+| `tests/emulate.py` | compiled button, settings tab and theme code against Discord's own code, in the Unicorn emulator | no |
 
 The last two need a copy of `Discord.exe`, which cannot be distributed. Run them on Linux or WSL before changing
-`locate.hpp`, `patch.hpp`, `ui.cpp` or `page.cpp`:
+`locate.hpp`, `patch.hpp`, `ui.cpp`, `page.cpp` or `theme.cpp`:
 
 ```bash
 pip install ziglang unicorn pefile capstone
 g++ -std=c++20 -O2 tests/locate_test.cpp -o /tmp/locate
 /tmp/locate Discord.exe /tmp/offsets.txt
-python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp
+python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/theme.cpp src/core/css.cpp
 python tests/emulate.py Discord.exe /tmp/offsets.txt /tmp/ui_shim.dll
 ```
 

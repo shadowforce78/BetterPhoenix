@@ -1,6 +1,6 @@
 """Execute le vrai code de Discord.exe et le vrai code des boutons ensemble, dans un emulateur.
 Usage : python tests/emulate.py Discord.exe offsets.txt ui_shim.dll      (pip install unicorn pefile)"""
-import struct, sys
+import json, struct, sys
 import pefile
 from unicorn import *
 from unicorn.x86_const import *
@@ -41,6 +41,13 @@ def crt(name):
     if name == "free": return 0
     if name in ("memcpy", "memmove"): mu.mem_write(a, bytes(mu.mem_read(b, c))); return a
     if name == "memset": mu.mem_write(a, bytes([b & 255]) * c); return a
+    if name == "memcmp": x, y = bytes(mu.mem_read(a, c)), bytes(mu.mem_read(b, c)); return ((x > y) - (x < y)) & 0xffffffff
+    if name == "strtoul": return int(bytes(mu.mem_read(a, 8)), 16)
+    if name == "memchr": i = bytes(mu.mem_read(a, c)).find(bytes([b & 255])); return a + i if i >= 0 else 0
+    if name == "strlen":
+        n = 0
+        while mu.mem_read(a + n, 1) != b"\0": n += 1
+        return n
     raise Exception("import non prevu : " + name)
 handlers = {}
 def ret(v):
@@ -54,11 +61,11 @@ mu.hook_add(UC_HOOK_CODE, code)
 def bad(u, t, a, n, v, _): print("acces memoire invalide", hex(a), "depuis", hex(R(UC_X86_REG_RIP))); return False
 mu.hook_add(UC_HOOK_MEM_INVALID, bad)
 ARG = (UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9)
-def call(f, *a):
+def call(f, *a, count=2000000):
     sp = STACK + 0x180000 - 8; w(sp, TRAP); mu.reg_write(UC_X86_REG_RSP, sp)
     for r, v in zip(ARG, a): mu.reg_write(r, v)
     for i, v in enumerate(a[4:]): w(sp + 0x28 + 8 * i, v)
-    mu.emu_start(f, TRAP, count=2000000); assert R(UC_X86_REG_RIP) == TRAP; return R(UC_X86_REG_RAX)
+    mu.emu_start(f, TRAP, count=count); assert R(UC_X86_REG_RIP) == TRAP; return R(UC_X86_REG_RAX)
 def text(s): b = s.encode(); p = alloc(len(b) + 1); mu.mem_write(p, b + b"\0"); return p, len(b)
 def string(p, n): return bytes(mu.mem_read(p, n)).decode()
 
@@ -105,11 +112,21 @@ print("sans mod :", orig[0], "|", native["label"], native["icon"])
 assert orig == (["rail-add", "rail-discover"], [(13, 0, 0, 0), (14, 0, 0, 0)]) and native["vt"] == vt0
 old = {n: bytes(mu.mem_read(B + O[n], 18)) for n in O if n.startswith("page_")}
 names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table_count row_call tile_fn text_call text_fn draw_call draw_fn vt_lea vtable items_off tile_tag default_icon page_sec_lea1 page_sec_lea2 page_sec_lea3 page_sections page_section_count page_icon_lea "
-         "page_icons page_count page_label page_label_tail page_filter page_call page_loc page_any page_text page_child page_flex page_col page_gap".split()]
+         "page_icons page_count page_label page_label_tail page_filter page_call page_loc page_any page_text page_child page_flex page_col page_gap "
+         "page_alt page_alt_label page_alt_case page_case page_visible "
+         "theme_lea1 theme_lea2 theme_lea3 theme_table theme_size theme_once theme_names theme_colors theme_json theme_json_size theme_skip theme_current "
+         "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(1024)
+# Discord fills its theme table at startup from the embedded JSON; done here in Python
+if O["theme_table"]:
+    themes = json.loads(mu.mem_read(B + O["theme_json"], O["theme_json_size"]))["themes"]
+    mu.mem_write(B + O["theme_once"], b"\0" * 4)
+    for t, x in enumerate(themes):
+        a = B + O["theme_table"] + t * O["theme_size"]; mu.mem_write(a, bytes([0xa0 + t]) * 0x60)
+        mu.mem_write(a + 0x60, struct.pack("<%dI" % O["theme_colors"], *[int(c[1:], 16) for c in x["colors"].values()])); mu.mem_write(a + O["theme_size"] - 4, bytes([t]))
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
-puzzle = alloc(4); mu.mem_write(puzzle, struct.pack("<I", icons.index("PuzzlePiece")))
-count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons)) & 0xffffffff; assert count == (13 if O["page_call"] else 6)
+puzzle = alloc(8); mu.mem_write(puzzle, struct.pack("<II", icons.index("PuzzlePiece"), icons.index("PaintPalette")))
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 5 * bool(O["theme_table"]), string(call(E["t_why"]), 80)
 for i in range(count):
     b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
@@ -131,6 +148,39 @@ ids = [add("n%d" % i, "Star") for i in range(40)]; assert sum(1 for i in ids if 
 assert all(run_row(x[1])["id"] == key for x, key in zip(it4[2:], k4[2:]))
 print("mise a jour, retrait, 32 boutons au maximum : OK")
 
+# ---- themes
+def themes_test():
+    size, table = O["theme_size"], B + O["theme_table"]; app = W + 0x100000; ctx = W + 0x101000
+    copy = alloc(4 * size); mu.mem_write(copy, bytes(mu.mem_read(table, 4 * size)))
+    def start(lea): return max(a for a in range(B + lea - 0x50, B + lea) if mu.mem_read(a, 5) == b"\x53\x48\x83\xec\x20")
+    colors, theme = start(O["theme_lea1"]), start(O["theme_lea2"])
+    for t in (table, copy):  # before, then after the change
+        for i in range(4): assert call(colors, i) == t + i * size + 0x60 and call(theme, i) == t + i * size
+        mu.reg_write(UC_X86_REG_RAX, size); mu.emu_start(B + O["theme_lea3"], 0, count=2); assert R(UC_X86_REG_RDX) == t + size
+        w(call(E["t_themes"]), copy)
+    # drawing of the server list: app is saved, every argument reaches Discord's function
+    got = []; assert call(E["t_refresh"]) & 255 == 0  # not drawn yet
+    w(ctx, app); w(app - 8, 2**64 - 1)
+    handlers[B + O["theme_rail"]] = lambda: got.append([R(r) for r in ARG]) or 7
+    sp = STACK + 0x180000; mu.reg_write(UC_X86_REG_RSP, sp)
+    for r, v in zip(ARG, (11, 12, ctx, 14)): mu.reg_write(r, v)
+    mu.emu_start(B + O["theme_call"], B + O["theme_call"] + 5, count=100); assert got == [[11, 12, ctx, 14]] and R(UC_X86_REG_RAX) == 7 and R(UC_X86_REG_RSP) == sp
+    assert q(call(E["t_app"])) == app
+    # refresh: refused while Discord uses app, then the shared theme and every window
+    calls, now = [], alloc(0x100); mu.mem_write(now + O["theme_id_off"], b"\3"); mu.mem_write(now + O["theme_mix_off"], b"\2")
+    handlers[B + O["theme_current"]] = lambda: now if R(ARG[0]) == app else 0
+    handlers[B + O["theme_set"]] = lambda: calls.append(("set", R(ARG[0]), R(ARG[1]))) or 0
+    handlers[B + O["theme_refresh"]] = lambda: calls.append(("all", R(ARG[0]))) or 0
+    assert call(E["t_refresh"]) & 255 == 0 and not calls
+    w(app - 8, 0); assert call(E["t_refresh"]) & 255 == 1 and calls == [("set", 3, app), ("all", app)]
+    calls.clear(); mu.mem_write(now + O["theme_mix_off"], b"\0"); assert call(E["t_refresh"]) & 255 == 1 and calls == [("all", app)]  # gradient theme: kept
+    handlers.clear()
+    # a window that already has theme 3 gets it again
+    mu.emu_start(B + O["theme_skip"], 0, count=1); assert R(UC_X86_REG_RIP) == B + O["theme_skip"] + 2 + mu.mem_read(B + O["theme_skip"] + 1, 1)[0]
+    w(call(E["t_themes"]), table); print("themes: table, app, refresh: OK")
+if O["theme_table"]: themes_test()
+else: print("no themes for this version")
+
 # ---- settings tab
 if not O["page_call"]: print("no settings tab for this version"); sys.exit()
 def step(rva, n, **regs):
@@ -139,20 +189,29 @@ def step(rva, n, **regs):
 last = (O["page_section_count"] - 1) * 0x40
 def pages(table, i): return list(mu.mem_read(q(table + i * 0x40 + 0x30), q(table + i * 0x40 + 0x38)))
 native_table = B + O["page_sections"]
-step(O["page_sec_lea1"], 3, rsi=last); assert R(UC_X86_REG_RAX) != q(native_table + last + 0x30) and list(mu.mem_read(R(UC_X86_REG_RAX), R(UC_X86_REG_RCX))) == pages(native_table, last // 0x40) + [0]
+alt = O["page_alt"]; tabs = [p for p in pages(native_table, last // 0x40) if not alt or p != alt] + [0] + [alt] * bool(alt)
+step(O["page_sec_lea1"], 3, rsi=last); assert R(UC_X86_REG_RAX) != q(native_table + last + 0x30) and list(mu.mem_read(R(UC_X86_REG_RAX), R(UC_X86_REG_RCX))) == tabs
 step(O["page_sec_lea2"], 1); t1 = R(UC_X86_REG_RAX); step(O["page_sec_lea3"], 1); assert t1 == R(UC_X86_REG_R12) and t1 != native_table
 for i in range(O["page_section_count"]):
     assert mu.mem_read(t1 + i * 0x40, 0x30) == mu.mem_read(native_table + i * 0x40, 0x30)
-    assert pages(t1, i) == pages(native_table, i) + [0] * (i * 0x40 == last)
+    assert pages(t1, i) == (tabs if i * 0x40 == last else pages(native_table, i))
 def icon(p): step(O["page_icon_lea"], 2, rax=p); return R(UC_X86_REG_RSI) & 0xffff
-assert icons[icon(0)] == "PuzzlePiece" and all(icon(p) == struct.unpack("<H", mu.mem_read(B + O["page_icons"] + 2 * p, 2))[0] for p in range(1, O["page_count"]))
+assert icons[icon(0)] == "PuzzlePiece" and all(icon(p) == struct.unpack("<H", mu.mem_read(B + O["page_icons"] + 2 * p, 2))[0] for p in range(1, O["page_count"]) if p != alt)
+assert not alt or icons[icon(alt)] == "PaintPalette"
 def shared(p):
     t = mu.mem_read(p, 1)[0]
     return string(q(p + 8), q(p + 16)) if t == 0x18 else string(p + 1, t) if t < 0x18 else string(q(p + 8) + 16, q(p + 16))
 label = alloc(64); fl = max(a for a in range(B + O["page_label"] - 0x40, B + O["page_label"]) if mu.mem_read(a, 5) == b"\x56\x48\x83\xec\x50")
 call(fl, label, 0); assert shared(label) == "BetterPhoenix", shared(label)
-ff = max(a for a in range(B + O["page_filter"] - 0x100, B + O["page_filter"]) if mu.mem_read(a, 10) == b"\x49\xb8" + b"\0" * 7 + b"\1")
+ff = B + O["page_visible"]
 assert call(ff, 0, 0) & 255 == 1 and call(ff, 0, 2**64 - 1) & 255 == 1
+if alt:
+    call(fl, label, alt); assert shared(label) == "Themes", shared(label)
+    assert call(ff, alt, 0) & 255 == 1 and call(ff, alt, 2**64 - 1) & 255 == 1
+    # every other page: same answer as Discord's own code, whatever the flags
+    ask = lambda: [call(ff, p, f) & 255 for p in range(1, O["page_count"]) if p != alt for f in (0, 1, 2**64 - 1, *(1 << b | o for b in range(0, 64, 8) for o in (0, 1)))]
+    ours = ask(); new10 = bytes(mu.mem_read(ff, 10)); mu.mem_write(ff, old["page_visible"][:10]); mu.ctl_flush_tb(); theirs = ask(); mu.mem_write(ff, new10); mu.ctl_flush_tb()
+    assert ours == theirs and 0 in theirs and 1 in theirs
 print("settings tab: section, icon, label, visibility: OK")
 
 # content: Discord's own code draws the page. Only the last step, into_any, and the element arena are replaced.
@@ -179,3 +238,11 @@ flags = [struct.unpack("<I", mu.mem_read(B + O[n] + k, 4))[0] for n, k in (("pag
 assert mu.mem_read(style + flags[0], 1) == mu.mem_read(style + flags[1], 1) == b"\1" and struct.unpack("<f", mu.mem_read(style + flags[2] + 4, 4))[0] == 8.0
 assert struct.unpack_from("<Q", d, 0x48)[0] == 3  # children, in a list too long to be inline
 print("settings tab: content: OK")
+if alt:  # second tab: from its own entry in Discord's jump table, then page 0 again
+    call(E["t_page_themes"])
+    for start, want in ((O["page_alt_case"], ["Themes (1 active)"]), (O["page_case"], ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"])):
+        seen.clear(); mu.reg_write(UC_X86_REG_RSP, frame - 0x400); mu.reg_write(UC_X86_REG_RBP, frame); mu.reg_write(UC_X86_REG_RSI, out)
+        mu.emu_start(B + start, B + O["page_call"] + 5, count=2000000)
+        assert R(UC_X86_REG_RIP) == B + O["page_call"] + 5 and [x[1] for x in seen[:-1]] == want, seen
+    print("Themes tab: section, icon, label, visibility, content: OK")
+else: print("no Themes tab for this version")

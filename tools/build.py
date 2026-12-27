@@ -1,7 +1,7 @@
 """Builds BetterPhoenix. Works on Windows and Linux; used by build.bat and by GitHub Actions.
 
     python tools/build.py                    build BetterPhoenix.exe and betterphoenix.dll
-    python tools/build.py --test             build and run the mod engine tests (no Discord needed)
+    python tools/build.py --test             build and run the mod engine and theme tests (no Discord needed)
     python tools/build.py --package 1.2.0    build, then write dist/BetterPhoenix-1.2.0.zip and its SHA-256
 
 Needs Python 3.9+ and Zig: `pip install ziglang`, or `zig` on the PATH.
@@ -61,25 +61,34 @@ def build(version=None):
     if version:
         cxx.append(f"-DBP_VERSION={version}")
     run(*cxx, "-shared", "-o", ROOT / "betterphoenix.dll",
-        *(src / "core" / f for f in ("dllmain.cpp", "ui.cpp", "page.cpp", "host.cpp", "effects.cpp")), *objects,
-        "-luser32", "-lgdi32", "-lole32", "-lwindowscodecs")
-    run(*cxx, "-municode", "-o", ROOT / "BetterPhoenix.exe", src / "loader" / "main.cpp", "-luser32")
+        *(src / "core" / f for f in ("dllmain.cpp", "ui.cpp", "page.cpp", "theme.cpp", "css.cpp", "glass.cpp", "host.cpp", "effects.cpp")), *objects,
+        "-luser32", "-lgdi32", "-lole32", "-lwindowscodecs", "-ld3d11", "-ldcomp")
+    run(*cxx, "-municode", "-o", ROOT / "BetterPhoenix.exe", src / "loader" / "main.cpp", "-luser32", "-lwinhttp")
     for junk in ("betterphoenix.lib", "betterphoenix.pdb", "BetterPhoenix.pdb"):
         (ROOT / junk).unlink(missing_ok=True)
 
 
 def test():
     embed_prelude()
-    out = BUILD / ("host_test.exe" if WINDOWS else "host_test")
-    sources = [ROOT / "tests" / "host_test.cpp", ROOT / "src" / "core" / "host.cpp"]
+    core = ROOT / "src" / "core"
+    tests = {"host_test": ["host.cpp"], "css_test": ["css.cpp"]}
     if WINDOWS:
         objects = quickjs([*zig(), "cc"], [*TARGET, "-O2", "-s", "-DNDEBUG"], BUILD / "release")
-        run(*zig(), "c++", *TARGET, "-O1", *CXX, "-o", out, *sources, *objects)
+        compiler, libs = [*zig(), "c++", *TARGET, "-O1", *CXX], []
     else:  # sanitizers catch memory errors that would crash Discord
-        san = ["-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=address"]
         objects = quickjs(["gcc"], ["-g", "-O1", "-fsanitize=address", "-D_GNU_SOURCE"], BUILD / "test")
-        run("g++", *san, *CXX, "-o", out, *sources, *objects, "-lpthread", "-lm")
-    run(out, timeout=120)
+        compiler = ["g++", "-g", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=address", *CXX]
+        libs = ["-lpthread", "-lm"]
+
+    def one(name):
+        out = BUILD / (name + (".exe" if WINDOWS else ""))
+        run(*compiler, "-o", out, ROOT / "tests" / f"{name}.cpp", *(core / f for f in tests[name]),
+            *(objects if name == "host_test" else []), *libs)
+        run(out, timeout=120)
+
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        for job in [pool.submit(one, name) for name in tests]:
+            job.result()
 
 
 def package(version):
@@ -102,7 +111,7 @@ def package(version):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--test", action="store_true", help="build and run the mod engine tests")
+    p.add_argument("--test", action="store_true", help="build and run the mod engine and theme tests")
     p.add_argument("--package", metavar="VERSION", help="build and create the release archive")
     a = p.parse_args()
     if a.test:

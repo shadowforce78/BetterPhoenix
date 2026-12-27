@@ -2,11 +2,15 @@
 //   BetterPhoenix.exe                     installe dans le Discord ouvert (ou attend qu'il s'ouvre)
 //   BetterPhoenix.exe --watch             reste ouvert et reinstalle a chaque demarrage de Discord
 //   BetterPhoenix.exe --check [chemin]    teste seulement si cette version de Discord est prise en charge
+//   BetterPhoenix.exe --theme <link|file> copies a BetterDiscord theme into themes\, with the files it imports
+//                                         and its background picture
+#include "../common/import.hpp"
 #include "../common/locate.hpp"
 #include <cstdio>
 #include <filesystem>
 #include <string>
 #include <windows.h>
+#include <winhttp.h>
 
 namespace fs = std::filesystem;
 namespace
@@ -120,6 +124,10 @@ namespace
                     printf("Adresses trouvees : %ls\n", name);
                     if (!l.page_error().empty())
                         printf("No settings tab for this version: %s\n", l.page_error().c_str());
+                    if (!l.theme_error().empty())
+                        printf("No themes for this version: %s\n", l.theme_error().c_str());
+                    if (!l.glass_error().empty())
+                        printf("No picture behind Discord for this version: %s\n", l.glass_error().c_str());
                 }
             }
         }
@@ -130,6 +138,96 @@ namespace
         if (f != INVALID_HANDLE_VALUE)
             CloseHandle(f);
         return ok;
+    }
+
+    std::string utf8(const std::wstring &w)
+    {
+        std::string s((size_t)WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr), 0);
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), (int)s.size(), nullptr, nullptr);
+        return s;
+    }
+    // https only, redirections included; nothing about the user or this program is sent
+    bool download(const std::string &url, std::string &out, size_t limit = bp::kMaxThemeFile)
+    {
+        printf("Downloading %s\n", url.c_str());
+        std::wstring u((size_t)MultiByteToWideChar(CP_UTF8, 0, url.data(), (int)url.size(), nullptr, 0), 0), host(256, 0);
+        MultiByteToWideChar(CP_UTF8, 0, url.data(), (int)url.size(), u.data(), (int)u.size());
+        URL_COMPONENTS c{};
+        c.dwStructSize = sizeof c, c.lpszHostName = host.data(), c.dwHostNameLength = 256, c.dwUrlPathLength = c.dwExtraInfoLength = (DWORD)-1;
+        HINTERNET s = nullptr, h = nullptr, r = nullptr;
+        DWORD status = 0, n = sizeof status, only = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        bool ok = WinHttpCrackUrl(u.c_str(), 0, 0, &c) && c.nScheme == INTERNET_SCHEME_HTTPS &&
+                  (s = WinHttpOpen(L"Mozilla/5.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0)) &&
+                  WinHttpSetTimeouts(s, 10000, 10000, 10000, 15000) &&
+                  WinHttpSetOption(s, WINHTTP_OPTION_REDIRECT_POLICY, &only, sizeof only) &&
+                  (h = WinHttpConnect(s, host.c_str(), c.nPort, 0)) &&
+                  (r = WinHttpOpenRequest(h, L"GET", c.lpszUrlPath, nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE)) &&
+                  WinHttpSendRequest(r, nullptr, 0, nullptr, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr) &&
+                  WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &n, nullptr) && status == 200;
+        char b[8192];
+        while (ok && (ok = WinHttpReadData(r, b, sizeof b, &n)) && n)
+            if (out.append(b, n).size() > limit)
+                ok = false;
+        if (!ok)
+            printf("  failed (%s %lu)\n", status && status != 200 ? "HTTP" : "error", status && status != 200 ? status : GetLastError());
+        for (HINTERNET x : {r, h, s})
+            if (x)
+                WinHttpCloseHandle(x);
+        return ok;
+    }
+    // written next to its final place, then renamed: Discord never reads half a file
+    bool save(const fs::path &to, const std::string &s)
+    {
+        const fs::path tmp = fs::path(to) += L".tmp";
+        std::error_code ec;
+        fs::create_directories(to.parent_path(), ec);
+        FILE *f = _wfopen(tmp.c_str(), L"wb");
+        bool ok = f && fwrite(s.data(), 1, s.size(), f) == s.size();
+        ok = f && !fclose(f) && ok;
+        return (ok && MoveFileExW(tmp.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) || (printf("Cannot write %ls\n", to.c_str()), false);
+    }
+    bool import_theme(const std::wstring &from)
+    {
+        const std::string name = utf8(from), url = bp::raw_url(name);
+        std::string css;
+        if (bp::https(url))
+        {
+            if (!download(url, css))
+                return false;
+        }
+        else if (FILE *f = _wfopen(from.c_str(), L"rb"))
+        {
+            char b[8192];
+            for (size_t n; css.size() <= bp::kMaxThemeFile && (n = fread(b, 1, sizeof b, f)) > 0;)
+                css.append(b, n);
+            fclose(f);
+        }
+        else
+            return printf("Neither an https link nor a file: %s\n", name.c_str()), false;
+        const size_t first = css.find_first_not_of(" \t\r\n\xef\xbb\xbf");
+        if (first == css.npos || css[first] == '<' || css.find('{') == css.npos || css.size() > bp::kMaxThemeFile)
+            return puts("This is not a CSS file. On GitHub, use the link of the \"Raw\" button."), false;
+        css = bp::inline_imports(css, url, [](const std::string &u, std::string &s) { return download(u, s); });
+        const fs::path dir = g_dir / L"themes", to = dir / bp::theme_file_name(url);
+        int pictures = 0;
+        css = bp::inline_pictures(css, bp::https(url) ? url : "", [&](const std::string &u, std::string &file)
+        {
+            std::string s;
+            if (!download(u, s, bp::kMaxPictureFile))
+                return false;
+            const std::string type = bp::picture_type(s);
+            if (type.empty())
+                return puts("  this is not a picture"), false;
+            file = to.stem().string() + (pictures ? "-" + std::to_string(pictures + 1) : "") + type;
+            pictures++;
+            return save(dir / file, s);
+        });
+        if (css.size() > bp::kMaxThemeFile)
+            return puts("Too large: 4 MB at most."), false;
+        if (!save(to, css))
+            return false;
+        printf("Theme installed: %ls\nDelete this file, or put \"_\" in front of its name, to disable it.\n", to.c_str());
+        return true;
     }
 
     bool already(DWORD pid)
@@ -193,6 +291,8 @@ int wmain(int argc, wchar_t **argv)
             puts("Cette version est prise en charge.");
         return code;
     }
+    if (mode == L"--theme")
+        return argc == 3 && import_theme(argv[2]) ? 0 : (argc == 3 ? 1 : (puts("BetterPhoenix.exe --theme <https link or .css file>"), 2));
     Target t = find();
     if (!t.window)
         puts("En attente de Discord...");

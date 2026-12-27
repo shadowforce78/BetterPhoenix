@@ -9,6 +9,7 @@ __pycache__/
 src/core/prelude.inc
 offsets/
 data/
+/themes/
 _to_delete/
 reverse/
 .claude/

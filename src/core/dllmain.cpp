@@ -6,9 +6,12 @@
 //                  messages : rien n'est en train d'etre dessine.
 // Aucun fichier de Discord n'est modifie. Le redemarrer enleve tout.
 #include "effects.hpp"
+#include "glass.hpp"
 #include "host.hpp"
 #include "page.hpp"
+#include "theme.hpp"
 #include "ui.hpp"
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -29,6 +32,10 @@ bp::Offsets g_o;
 uint8_t *g_exe;
 bp::Cave *g_cave;
 uint8_t *g_stubs;
+HWND g_discord, g_messages; // Discord's window, and ours: it receives messages on the same thread
+bool g_themes;
+std::string g_applied; // result of the last theme_refresh, interface thread writes it under g_tabs
+std::mutex g_tabs;
 enum { kIdle, kLoading, kReady, kDone };
 std::atomic<int> g_state{kIdle};
 
@@ -112,6 +119,7 @@ bool apply()
     bp::Patch p[bp::kMaxPatches];
     bp::Hooks hooks = ui_hooks();
     hooks.page = page_hook();
+    hooks.themes = g_themes;
     const int count = bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, hooks, stub, p);
     for (int i = 0; i < count; i++) // tout verifier avant d'ecrire quoi que ce soit
         if (memcmp(g_exe + p[i].rva, p[i].expect, p[i].mask))
@@ -142,7 +150,45 @@ std::string discord_version()
     return s.rfind("phoenix-", 0) == 0 ? s.substr(8) : s;
 }
 
-// content of the settings tab
+std::string folder(const wchar_t *name)
+{
+    auto s = (g_dir / name).u8string();
+    return {s.begin(), s.end()};
+}
+
+// content of the Themes tab
+std::vector<PageLine> about_themes(const std::vector<ThemeInfo> &themes, const std::string &reloaded)
+{
+    const size_t active = (size_t)std::count_if(themes.begin(), themes.end(), [](const ThemeInfo &t) { return t.enabled; });
+    std::vector<PageLine> v{{bp::kTextHeading, "Themes (" + std::to_string(active) + " active)"}};
+    if (!g_themes)
+    {
+        v.push_back({bp::kTextBody, "Not available for this version of Discord, see betterphoenix.log."});
+        return v;
+    }
+    v.push_back({bp::kTextBody, "Hot reload is on: add, edit, rename or delete a .css file and Discord follows."});
+    v.push_back({bp::kTextSmall, "Folder: " + folder(L"themes")});
+    if (!reloaded.empty())
+        v.push_back({bp::kTextSmall, "Last reload at " + reloaded + (g_applied.empty() ? ", waiting for Discord." : ", " + g_applied + ".")});
+    if (themes.empty())
+        v.push_back({bp::kTextBody, "No themes installed. Drop a BetterDiscord .theme.css file in the folder, or run: BetterPhoenix.exe --theme <link>"});
+    for (auto &t : themes)
+    {
+        v.push_back({bp::kTextTitle, t.name + (t.version.empty() ? "" : " " + t.version) + (t.enabled ? "" : " (disabled)")});
+        v.push_back({bp::kTextSmall, (t.author.empty() ? "" : "By " + t.author + ". ") + t.file +
+                                         (t.enabled ? ": " + std::to_string(t.direct) + " colours set by name, " + std::to_string(t.mapped) + " deduced." +
+                                                          (t.picture.empty() ? "" : " P" + t.picture.substr(1) + ".")
+                                                    : ": remove the _ in front of its name to enable it.")});
+    }
+    if (!themes.empty())
+    {
+        v.push_back({bp::kTextSmall, "Put _ in front of the name of a file to disable it. If several are active, the last one in alphabetical order wins."});
+        v.push_back({bp::kTextSmall, "Colours and background picture only: fonts and layout are ignored."});
+    }
+    return v;
+}
+
+// content of the main tab
 std::vector<PageLine> about(const std::string &discord, const std::vector<ModInfo> &mods)
 {
     char build[32];
@@ -159,10 +205,99 @@ std::vector<PageLine> about(const std::string &discord, const std::vector<ModInf
         std::string by = m.author.empty() ? "" : "By " + m.author + ". ";
         v.push_back({bp::kTextSmall, by + (m.running ? "Running." : "Stopped, see betterphoenix.log.")});
     }
-    auto dir = (g_dir / L"mods").u8string();
-    v.push_back({bp::kTextSmall, "Mods folder: " + std::string(dir.begin(), dir.end())});
+    v.push_back({bp::kTextSmall, "Mods folder: " + folder(L"mods")});
     v.push_back({bp::kTextSmall, "github.com/shadowforce78/BetterPhoenix"});
     return v;
+}
+
+// The tabs show what three threads know: mods, themes, and Discord's own for the result of a refresh.
+void show(const std::vector<ModInfo> *mods, const std::vector<ThemeInfo> *themes, const std::string *applied)
+{
+    static std::vector<ModInfo> all_mods;
+    static std::vector<ThemeInfo> all_themes;
+    static std::string reloaded;
+    static const std::string version = discord_version();
+    std::lock_guard l(g_tabs);
+    if (mods)
+        all_mods = *mods;
+    if (themes)
+    {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char b[16];
+        snprintf(b, sizeof b, "%02d:%02d:%02d", t.wHour, t.wMinute, t.wSecond);
+        all_themes = *themes, reloaded = b, g_applied.clear();
+    }
+    if (applied)
+        g_applied = *applied;
+    auto lines = about(version, all_mods);
+    const auto more = about_themes(all_themes, reloaded);
+    if (page_has_themes())
+        page_set(kTabThemes, more);
+    else // a single tab for everything
+        lines.insert(lines.end(), more.begin(), more.end());
+    page_set(kTabMain, lines);
+}
+
+// Discord's thread, between two messages: the only place where its themes may be computed again
+constexpr UINT kRefresh = WM_APP + 1;
+LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    static int tries;
+    if (m == kRefresh || m == WM_TIMER)
+    {
+        if (m == kRefresh)
+            tries = 0;
+        std::string why = "not installed yet";
+        // With a picture: transparent windows first, then translucent colours. Without: the other way round.
+        const bool glass = g_state == kDone && glass_open((uint64_t)g_exe);
+        if (g_state == kDone && theme_refresh(why, glass))
+        {
+            if (glass)
+                why += ", with a picture";
+            else
+                glass_close((uint64_t)g_exe);
+            KillTimer(w, 1);
+            log_line("theme applied, " + why);
+            show(nullptr, nullptr, &why);
+            InvalidateRect(g_discord, nullptr, FALSE);
+            return 0;
+        }
+        if (++tries == 40) // 10 seconds; it goes on, but the log must tell
+            log_line("theme not applied yet: " + why);
+        SetTimer(w, 1, 250, nullptr);
+        return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+}
+
+// Hot reload: Windows tells when the folder changes. It is also read every second, in case the folder was replaced.
+DWORD WINAPI themes_thread(void *)
+{
+    const std::filesystem::path dir = g_dir / L"themes";
+    std::vector<ThemeInfo> found;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    glass_start(g_o, g_discord, log_line, [] { PostMessageW(g_messages, kRefresh, 0, 0); });
+    for (;;)
+    {
+        if (theme_scan(dir, found, log_line))
+        {
+            show(nullptr, &found, nullptr);
+            glass_show(theme_picture());
+            PostMessageW(g_messages, kRefresh, 0, 0);
+        }
+        if (h == INVALID_HANDLE_VALUE)
+            h = FindFirstChangeNotificationW(dir.c_str(), FALSE,
+                                             FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
+        if (h == INVALID_HANDLE_VALUE)
+            glass_wait(nullptr, 1000);
+        else if (glass_wait(h, 1000) == WAIT_OBJECT_0)
+        {
+            Sleep(100); // editors save in several steps
+            if (!FindNextChangeNotification(h))
+                FindCloseChangeNotification(h), h = INVALID_HANDLE_VALUE;
+        }
+    }
 }
 
 DWORD WINAPI mods_thread(void *)
@@ -176,6 +311,14 @@ DWORD WINAPI mods_thread(void *)
             ui_init(g_o, (uint64_t)g_exe, g_cave, host_click);
             if (!page_init(g_o, (uint64_t)g_exe, g_cave))
                 log_line("settings tab not available for this version of Discord");
+            std::error_code ec;
+            std::filesystem::create_directories(g_dir / L"themes", ec);
+            std::string why;
+            g_themes = g_messages && theme_init(g_o, (uint64_t)g_exe, g_cave, why);
+            if (!g_themes)
+                log_line("themes not available for this version of Discord" + (why.empty() ? "" : ": " + why));
+            else if (HANDLE t = CreateThread(nullptr, 0, themes_thread, nullptr, 0, nullptr))
+                CloseHandle(t);
         }
         else
             refuse("pas de memoire libre pres de l'exe");
@@ -193,7 +336,7 @@ DWORD WINAPI mods_thread(void *)
     p.rain = effects_rain;
     p.icons = g_o.icons;
     p.discord_version = discord_version();
-    p.mods_changed = [version = p.discord_version](const std::vector<ModInfo> &mods) { page_set(about(version, mods)); };
+    p.mods_changed = [](const std::vector<ModInfo> &mods) { show(&mods, nullptr, nullptr); };
     host_run(g_dir / L"mods", g_dir / L"data", std::move(p), [] { g_state = kReady; });
     return 0;
 }
@@ -227,6 +370,11 @@ void step(HWND w)
         _wremove((g_dir / L"betterphoenix.log").c_str());
         g_exe = (uint8_t *)GetModuleHandleW(nullptr);
         effects_start(w);
+        g_discord = w;
+        WNDCLASSW c{};
+        c.lpfnWndProc = messages, c.hInstance = g_self, c.lpszClassName = L"BetterPhoenixMessages";
+        RegisterClassW(&c);
+        g_messages = CreateWindowExW(0, c.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_self, nullptr);
         g_state = kLoading;
         if (HANDLE t = CreateThread(nullptr, 0, mods_thread, nullptr, 0, nullptr))
             CloseHandle(t);

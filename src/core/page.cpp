@@ -1,6 +1,7 @@
 // How the settings tab exists:
 //  1. Discord's settings have a page nothing uses: number 0, "Profiles". It is in no section and its content is an
 //     empty div. Our copy of the section table lists it at the end of the last section ("Other").
+//     The Themes tab does the same with page "Phoenix Dev", which only Discord's developers see.
 //  2. When Discord draws that page, hook_page fills the empty div with Discord's own text components.
 //
 // As in ui.cpp, what Discord may point to (strings, tables) is never modified nor freed once published.
@@ -30,7 +31,8 @@ struct Content
 
 bp::Offsets g_o;
 uint64_t g_base;
-std::atomic<const Content *> g_content;
+bp::Cave *g_cave;
+std::atomic<const Content *> g_content[kTabCount];
 
 // Sizes are read from the machine code and checked by the locator. All of these take ownership of their input
 // (a Rust move): each value is used exactly once.
@@ -52,7 +54,8 @@ template <class F> F fn(uint32_t rva) { return (F)(g_base + rva); }
 
 void *hook_page(void *out, Div *empty)
 {
-    const Content *c = g_content.load(std::memory_order_acquire);
+    const Content *c = g_content[g_cave->tab ? kTabThemes : kTabMain].load(std::memory_order_acquire);
+    g_cave->tab = 0;
     if (!c)
         return fn<AnyFn>(g_o.page_any)(out, empty);
     Div d[2];
@@ -104,19 +107,28 @@ bool page_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
     uint64_t *last = cave->sections + (o.page_section_count - 1) * 8; // [6] pages, [7] how many
     if (last[7] >= bp::kMaxPages)
         return false;
-    memcpy(cave->pages, (const void *)last[6], last[7]);
-    cave->pages[last[7]++] = 0;
-    last[6] = (uint64_t)cave->pages;
+    size_t n = 0;
+    for (size_t i = 0; i < last[7]; i++)
+        if (const uint8_t p = ((const uint8_t *)last[6])[i]; !o.page_alt || p != o.page_alt)
+            cave->pages[n++] = p;
+    cave->pages[n++] = 0;
+    if (o.page_alt)
+        cave->pages[n++] = (uint8_t)o.page_alt;
+    last[6] = (uint64_t)cave->pages, last[7] = n;
     memcpy(cave->icons, (const void *)(base + o.page_icons), o.page_count * 2);
     for (size_t i = 0; i < o.icons.size(); i++)
         if (o.icons[i] == "PuzzlePiece")
             cave->icons[0] = (uint16_t)i;
+        else if (o.icons[i] == "PaintPalette" && o.page_alt)
+            cave->icons[o.page_alt] = (uint16_t)i;
     memcpy(cave->name, bp::kPageName, sizeof bp::kPageName);
-    g_o = o, g_base = base;
+    memcpy(cave->alt_name, bp::kAltName, sizeof bp::kAltName);
+    g_o = o, g_base = base, g_cave = cave;
     return true;
 }
 
-void page_set(const std::vector<PageLine> &lines)
+bool page_has_themes() { return g_base && g_o.page_alt; }
+void page_set(int tab, const std::vector<PageLine> &lines)
 {
     const size_t n = std::min(lines.size(), kMaxLines);
     auto *c = (Content *)calloc(1, sizeof(Content) + n * sizeof(Line));
@@ -131,7 +143,7 @@ void page_set(const std::vector<PageLine> &lines)
         memcpy(p, s.c_str(), s.size() + 1);
         c->lines[c->count++] = {lines[i].style, {0x18, p, s.size()}};
     }
-    g_content.store(c, std::memory_order_release);
+    g_content[tab].store(c, std::memory_order_release);
 }
 
 uint64_t page_hook() { return g_base ? (uint64_t)&hook_page : 0; }

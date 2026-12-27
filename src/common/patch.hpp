@@ -25,18 +25,24 @@ namespace bp
         uint16_t icons[kMaxPageCount];
         uint8_t pages[kMaxPages]; // pages of the last section, plus ours
         char name[16];
+        char alt_name[16];
+        uint8_t tab; // 1 when the page being drawn is the second tab
+        // Custom themes
+        uint64_t themes;          // Discord's theme table, or our copy
+        uint64_t app, app_borrow; // gpui's App and the state of its RefCell, saved each time the server list is drawn
     };
 
     struct Hooks
     {
         uint64_t row, text, draw; // fonctions du coeur
         uint64_t page;            // content of the settings tab, 0 = no tab
+        bool themes;              // Cave::themes is ready
     };
 
-    constexpr int kMaxPatches = 13; // 6 for the buttons, 7 for the settings tab
-    constexpr char kPageName[] = "BetterPhoenix";
+    constexpr int kMaxPatches = 21; // 6 for the buttons, 7 + 3 for the settings tabs, 5 for the themes
+    constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes";
     static_assert(sizeof(Cave) <= 4096 && sizeof kPageName <= sizeof(Cave::name));
-    constexpr size_t kStubBytes = 128;
+    constexpr size_t kStubBytes = 192;
 
     // returns the number of patches
     // base : adresse de l'exe ; cave / stubs : adresses des deux zones ; stub : contenu a ecrire dans la zone des relais
@@ -67,6 +73,17 @@ namespace bp
         l[11] = 0xe9;
         put32(l + 12, la + 16, base + o.loop_cmp + 10);
 
+        // server list: mov rax, [r8] ; mov [app], rax ; mov rax, [rax-8] ; mov [app_borrow], rax ; jmp to the original.
+        // rax is free at a function call, and r8 is a context, whose first field is app.
+        uint8_t *a = stub + 80;
+        const uint64_t aa = stubs + 80;
+        static const uint8_t save[21] = {0x49, 0x8b, 0x00, 0x48, 0x89, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x40, 0xf8, 0x48, 0x89, 0x05};
+        memcpy(a, save, sizeof save);
+        put32(a + 6, aa + 10, cave + offsetof(Cave, app));
+        put32(a + 17, aa + 21, cave + offsetof(Cave, app_borrow));
+        a[21] = 0xe9;
+        put32(a + 22, aa + 26, base + o.theme_rail);
+
         int n = 0;
         auto add = [&](uint32_t rva, std::initializer_list<uint8_t> old, std::initializer_list<uint8_t> neu, uint8_t len,
                        uint64_t to)
@@ -85,6 +102,19 @@ namespace bp
         add(o.row_call, {0xe8}, {0xe8}, 5, stubs + 0);
         add(o.loop_lea, {0x48, 0x8d, 0x35}, {0x48, 0x8b, 0x35}, 7, cave + offsetof(Cave, table));
         add(o.loop_cmp, {0x49, 0x83, 0xfd, (uint8_t)(o.table_count * 0x20), 0x0f, 0x84}, {0xe9}, 10, stubs + 64);
+        if (h.themes && o.theme_table)
+        {
+            add(o.theme_lea1, {0x48, 0x8d, 0x0d}, {0x48, 0x8b, 0x0d}, 7, cave + offsetof(Cave, themes));
+            add(o.theme_lea2, {0x48, 0x8d, 0x05}, {0x48, 0x8b, 0x05}, 7, cave + offsetof(Cave, themes));
+            add(o.theme_lea3, {0x48, 0x8d, 0x15}, {0x48, 0x8b, 0x15}, 7, cave + offsetof(Cave, themes));
+            add(o.theme_call, {0xe8}, {0xe8}, 5, stubs + 80);
+            // "same theme, nothing to do": jne -> jmp, or a new copy of the table would never be looked at
+            Patch &j = p[n++];
+            memset(&j, 0x90, sizeof j);
+            j.rva = o.theme_skip, j.len = j.mask = 2;
+            j.expect[0] = 0x75, j.expect[1] = 0x11;
+            j.bytes[0] = 0xeb, j.bytes[1] = 0x11;
+        }
         if (!h.page || !o.page_call)
             return n;
 
@@ -95,20 +125,41 @@ namespace bp
         add(o.page_sec_lea3, {0x4c, 0x8d, 0x25}, {0x4c, 0x8d, 0x25}, 7, sections);
         add(o.page_icon_lea, {0x48, 0x8d, 0x0d}, {0x48, 0x8d, 0x0d}, 7, cave + offsetof(Cave, icons));
         add(o.page_call, {0xe8}, {0xe8}, 5, stubs + 48);
-        // label of page 0: lea rdx, name ; mov r8d, length ; jmp to the code that returns a plain string
-        add(o.page_label, {0x48, 0x8d, 0x05}, {0x48, 0x8d, 0x15}, 18, cave + offsetof(Cave, name));
-        uint8_t *b = p[n - 1].bytes;
-        b[7] = 0x41, b[8] = 0xb8;
-        const uint32_t len = sizeof kPageName - 1;
-        memcpy(b + 9, &len, 4);
-        b[13] = 0xe9;
-        put32(b + 14, base + o.page_label + 18, base + o.page_label_tail);
+        // label: lea rdx, name ; mov r8d, length ; jmp to the code that returns a plain string
+        auto label = [&](uint32_t rva, size_t name, uint32_t len)
+        {
+            add(rva, {0x48, 0x8d, 0x05}, {0x48, 0x8d, 0x15}, 18, cave + name);
+            uint8_t *b = p[n - 1].bytes;
+            b[7] = 0x41, b[8] = 0xb8;
+            memcpy(b + 9, &len, 4);
+            b[13] = 0xe9;
+            put32(b + 14, base + rva + 18, base + o.page_label_tail);
+        };
+        label(o.page_label, offsetof(Cave, name), sizeof kPageName - 1);
         // visibility of page 0: xor eax, eax -> mov al, 1
         Patch &v = p[n++];
         memset(&v, 0x90, sizeof v);
         v.rva = o.page_filter, v.len = 3, v.mask = 3;
         v.expect[0] = 0x31, v.expect[1] = 0xc0, v.expect[2] = 0xc3;
         v.bytes[0] = 0xb0, v.bytes[1] = 0x01, v.bytes[2] = 0xc3;
+        if (!o.page_alt)
+            return n;
+
+        // second tab. Its label, then its visibility:
+        //   cmp cl, page ; je yes ; (the instruction we replace) ; jmp back ; yes: mov al, 1 ; ret
+        label(o.page_alt_label, offsetof(Cave, alt_name), sizeof kAltName - 1);
+        static const uint8_t visible[23] = {0x80, 0xf9, 0, 0x74, 15, 0x49, 0xb8, 0, 0, 0, 0, 0, 0, 0, 1, 0xe9, 0, 0, 0, 0, 0xb0, 1, 0xc3};
+        uint8_t *s = stub + 128;
+        memcpy(s, visible, sizeof visible);
+        s[2] = (uint8_t)o.page_alt;
+        put32(s + 16, stubs + 128 + 20, base + o.page_visible + 10);
+        add(o.page_visible, {0x49, 0xb8, 0, 0, 0, 0, 0, 0, 0, 1}, {0xe9}, 10, stubs + 128);
+        // its content: mov byte [tab], 1 ; jmp to the content of page 0, where hook_page reads tab
+        s = stub + 160;
+        s[0] = 0xc6, s[1] = 0x05, s[6] = 1, s[7] = 0xe9;
+        put32(s + 2, stubs + 160 + 7, cave + offsetof(Cave, tab));
+        put32(s + 8, stubs + 160 + 12, base + o.page_case);
+        add(o.page_alt_case, {0x48, 0x89, 0xf9, 0xe8}, {0xe9}, 5, stubs + 160);
         return n;
     }
 } // namespace bp
