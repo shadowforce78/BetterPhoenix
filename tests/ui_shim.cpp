@@ -41,4 +41,5 @@ X void t_remove(uint32_t b) { ui_remove(b); }
 X const char *t_why() { return g_why.c_str(); }
 X uint64_t *t_app() { return &g_cave->app; }
 X uint64_t *t_themes() { return &g_cave->themes; }
+X int t_gradient() { return theme_gradient(); }
 X int t_refresh() { return theme_refresh(g_why); }

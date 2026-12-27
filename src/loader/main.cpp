@@ -168,11 +168,25 @@ namespace
                   WinHttpSendRequest(r, nullptr, 0, nullptr, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr) &&
                   WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &n, nullptr) && status == 200;
         char b[8192];
+        bool large = false;
         while (ok && (ok = WinHttpReadData(r, b, sizeof b, &n)) && n)
             if (out.append(b, n).size() > limit)
-                ok = false;
-        if (!ok)
-            printf("  failed (%s %lu)\n", status && status != 200 ? "HTTP" : "error", status && status != 200 ? status : GetLastError());
+                ok = false, large = true;
+        if (const DWORD e = GetLastError(); !ok) // the Themes tab shows this line to the user
+        {
+            if (large)
+                puts("  the file is too large.");
+            else if (status == 404 || status == 410)
+                puts("  there is no file at this address. Check the link.");
+            else if (status && status != 200)
+                printf("  the site refused the download (HTTP %lu).\n", status);
+            else if (e == ERROR_WINHTTP_TIMEOUT)
+                puts("  the site took too long to answer. Try again.");
+            else if (e == ERROR_WINHTTP_NAME_NOT_RESOLVED || e == ERROR_WINHTTP_CANNOT_CONNECT)
+                puts("  cannot reach this site. Check the link and your connection.");
+            else
+                printf("  the download failed (error %lu). Try again.\n", e);
+        }
         for (HINTERNET x : {r, h, s})
             if (x)
                 WinHttpCloseHandle(x);

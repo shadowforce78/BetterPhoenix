@@ -84,8 +84,8 @@ channels, chat. Menus and dialogs stay opaque. A theme that has a picture but on
 `--background-image: none` gives a theme with colours only. That is also what happens when the picture cannot be shown:
 missing file, or a version of Discord that is not recognised. `betterphoenix.log` then gives the reason.
 
-Discord's gradient themes (Nitro) compute their own colours and mostly hide a custom theme. Choose one of the four
-standard themes to see it.
+Discord's gradient themes (Nitro) compute their own colours and mostly hide a custom theme. The **Themes** tab shows a warning
+while one of them is active. Choose one of the four standard themes to see it.
 
 ## Write a theme for Phoenix
 

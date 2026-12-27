@@ -25,3 +25,5 @@ std::filesystem::path theme_picture();
 // Makes Discord compute its themes again. false: not possible right now, `why` says it, try again later.
 // glass: the picture is there, use the translucent colours made for it
 bool theme_refresh(std::string &why, bool glass = false);
+// Is one of Discord's gradient themes active? They compute their own colours. -1: cannot tell right now
+int theme_gradient();

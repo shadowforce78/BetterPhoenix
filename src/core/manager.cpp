@@ -478,12 +478,20 @@ void clicked(const std::string &action, const std::string &argument)
 using Look = PageButton;
 PageLine buttons(std::vector<PageButton> b) { return {0, "", std::move(b)}; }
 
-void editor(std::vector<PageLine> &v, const std::string &name)
+void warn_gradient(std::vector<PageLine> &v)
+{
+    v.push_back({bp::kTextTitle, "\xe2\x9a\xa0\xef\xb8\x8f Most of your theme's colours are hidden"});
+    v.push_back({bp::kTextBody, "Discord is using one of its gradient themes, which computes its own colours. To see yours, open Appearance in "
+                                "Discord's settings and choose one of the standard themes."});
+}
+void editor(std::vector<PageLine> &v, const std::string &name, bool gradient)
 {
     v.push_back({bp::kTextHeading, "Editing " + name});
     if (!g_status.empty())
         v.push_back({bp::kTextBody, g_status});
     v.push_back({bp::kTextSmall, "Discord changes as you choose. The original theme is kept: any setting can go back to it."});
+    if (gradient)
+        warn_gradient(v);
     auto color = [&](const char *title, const char *key, const std::string &now, const char *none)
     {
         v.push_back({bp::kTextTitle, title});
@@ -525,14 +533,14 @@ void manager_start(const fs::path &folder, HWND discord, void (*changed)(), void
         CloseHandle(t);
 }
 
-std::vector<PageLine> manager_page(const std::vector<ThemeInfo> &themes, const std::string &note)
+std::vector<PageLine> manager_page(const std::vector<ThemeInfo> &themes, const std::string &note, bool gradient)
 {
     std::vector<PageLine> v;
     std::lock_guard l(g_lock);
     const auto now = std::find_if(themes.begin(), themes.end(), [](const ThemeInfo &t) { return !g_editing.empty() && t.file == g_editing; });
     if (now != themes.end())
     {
-        editor(v, now->name);
+        editor(v, now->name, gradient);
         return v;
     }
     const auto active = std::count_if(themes.begin(), themes.end(), [](const ThemeInfo &t) { return t.enabled; });
@@ -544,6 +552,8 @@ std::vector<PageLine> manager_page(const std::vector<ThemeInfo> &themes, const s
         v.push_back(buttons({{"Create a theme", "create", "", Look::kPrimary}, {"Add from a link", "link", ""}, {"Add a file", "file", ""}, {"Open the folder", "folder", ""}}));
     else
         v.push_back({bp::kTextSmall, "To add a theme, run: BetterPhoenix.exe --theme <link>. Put _ in front of the name of a file to disable it. Folder: " + utf8(g_themes)});
+    if (active && gradient)
+        warn_gradient(v);
     if (themes.empty())
         v.push_back({bp::kTextTitle, "No themes yet"});
     for (auto &t : themes)

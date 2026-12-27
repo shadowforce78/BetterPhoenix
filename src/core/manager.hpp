@@ -8,5 +8,5 @@
 
 // changed: the tab must be drawn again. Called on the manager's thread.
 void manager_start(const std::filesystem::path &folder, HWND discord, void (*changed)(), void (*log)(const std::string &));
-// Content of the tab. note: result of the last reload
-std::vector<PageLine> manager_page(const std::vector<ThemeInfo> &themes, const std::string &note);
+// Content of the tab. note: result of the last reload. gradient: a Discord theme that hides ours is active
+std::vector<PageLine> manager_page(const std::vector<ThemeInfo> &themes, const std::string &note, bool gradient);

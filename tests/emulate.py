@@ -159,7 +159,8 @@ def themes_test():
         mu.reg_write(UC_X86_REG_RAX, size); mu.emu_start(B + O["theme_lea3"], 0, count=2); assert R(UC_X86_REG_RDX) == t + size
         w(call(E["t_themes"]), copy)
     # drawing of the server list: app is saved, every argument reaches Discord's function
-    got = []; assert call(E["t_refresh"]) & 255 == 0  # not drawn yet
+    gradient = lambda: call(E["t_gradient"]) & 0xffffffff
+    got = []; assert call(E["t_refresh"]) & 255 == 0 and gradient() == 0xffffffff  # not drawn yet
     w(ctx, app); w(app - 8, 2**64 - 1)
     handlers[B + O["theme_rail"]] = lambda: got.append([R(r) for r in ARG]) or 7
     sp = STACK + 0x180000; mu.reg_write(UC_X86_REG_RSP, sp)
@@ -171,9 +172,9 @@ def themes_test():
     handlers[B + O["theme_current"]] = lambda: now if R(ARG[0]) == app else 0
     handlers[B + O["theme_set"]] = lambda: calls.append(("set", R(ARG[0]), R(ARG[1]))) or 0
     handlers[B + O["theme_refresh"]] = lambda: calls.append(("all", R(ARG[0]))) or 0
-    assert call(E["t_refresh"]) & 255 == 0 and not calls
-    w(app - 8, 0); assert call(E["t_refresh"]) & 255 == 1 and calls == [("set", 3, app), ("all", app)]
-    calls.clear(); mu.mem_write(now + O["theme_mix_off"], b"\0"); assert call(E["t_refresh"]) & 255 == 1 and calls == [("all", app)]  # gradient theme: kept
+    assert call(E["t_refresh"]) & 255 == 0 and gradient() == 0xffffffff and not calls
+    w(app - 8, 0); assert call(E["t_refresh"]) & 255 == 1 and calls == [("set", 3, app), ("all", app)] and gradient() == 0
+    calls.clear(); mu.mem_write(now + O["theme_mix_off"], b"\0"); assert call(E["t_refresh"]) & 255 == 1 and calls == [("all", app)] and gradient() == 1 and calls == [("all", app)]  # gradient theme: kept, and only read
     handlers.clear()
     # a window that already has theme 3 gets it again
     mu.emu_start(B + O["theme_skip"], 0, count=1); assert R(UC_X86_REG_RIP) == B + O["theme_skip"] + 2 + mu.mem_read(B + O["theme_skip"] + 1, 1)[0]

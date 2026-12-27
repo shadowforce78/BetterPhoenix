@@ -207,6 +207,15 @@ bool theme_scan(const fs::path &folder, std::vector<ThemeInfo> &found, const std
 
 fs::path theme_picture() { return g_picture; }
 
+int theme_gradient()
+{
+    // same precautions as theme_refresh; this only reads
+    const uint64_t app = std::atomic_ref<uint64_t>(g_cave->app).load(std::memory_order_acquire);
+    if (!app || (int64_t)g_cave->app_borrow != -1 || ((const int64_t *)app)[-1])
+        return -1;
+    return ((const uint8_t *(*)(uint64_t))(g_base + g_o.theme_current))(app)[g_o.theme_mix_off] != 2;
+}
+
 bool theme_refresh(std::string &why, bool glass)
 {
     // `app` was saved while Discord was drawing: gpui's App, inside RefCell { borrow, App }.

@@ -34,6 +34,7 @@ bp::Cave *g_cave;
 uint8_t *g_stubs;
 HWND g_discord, g_messages; // Discord's window, and ours: it receives messages on the same thread
 bool g_themes;
+std::atomic<bool> g_gradient; // a gradient theme of Discord is active
 std::string g_applied; // result of the last theme_refresh, interface thread writes it under g_tabs
 std::mutex g_tabs;
 enum { kIdle, kLoading, kReady, kDone };
@@ -161,7 +162,7 @@ std::vector<PageLine> about_themes(const std::vector<ThemeInfo> &themes, const s
 {
     if (!g_themes)
         return {{bp::kTextHeading, "Themes"}, {bp::kTextBody, "Not available for this version of Discord, see betterphoenix.log."}};
-    return manager_page(themes, reloaded.empty() ? "" : "Last change at " + reloaded + (g_applied.empty() ? ", waiting for Discord." : ", " + g_applied + "."));
+    return manager_page(themes, reloaded.empty() ? "" : "Last change at " + reloaded + (g_applied.empty() ? ", waiting for Discord." : ", " + g_applied + "."), g_gradient);
 }
 
 // content of the main tab
@@ -221,6 +222,15 @@ LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     static int tries;
     static bool translucent;
+    if (m == WM_TIMER && wp == 3) // the user may change Discord's theme at any time
+    {
+        if (const int now = theme_gradient(); now >= 0 && (now == 1) != g_gradient)
+        {
+            g_gradient = now == 1;
+            show(nullptr, nullptr, nullptr);
+        }
+        return 0;
+    }
     if (m == kRedraw || (m == WM_TIMER && wp == 2))
     {
         std::string why;
@@ -246,6 +256,9 @@ LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
                 glass_close((uint64_t)g_exe);
             KillTimer(w, 1);
             log_line("theme applied, " + why);
+            if (const int now = theme_gradient(); now >= 0)
+                g_gradient = now == 1;
+            SetTimer(w, 3, 1000, nullptr);
             show(nullptr, nullptr, &why);
             InvalidateRect(g_discord, nullptr, FALSE);
             return 0;
