@@ -84,15 +84,9 @@ build also works from Linux.
 | `python tools/build.py --test` | runs the mod engine and theme tests, without Discord |
 | `python tools/build.py --package 1.0.0` | builds, then creates the release zip in `dist/` |
 
-GitHub Actions tests and builds every push to `main` or `master` and every pull request; the zip is attached to the
-run. To publish a release, push a tag:
-
-```
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-A tag with a suffix, such as `v1.0.0-beta.1`, is published as a pre-release.
+Nothing runs on GitHub when you push: run the tests locally before you do. To publish a release, create it on GitHub
+(**Releases → Draft a new release**) with a tag such as `v1.0.0`, and tick **Set as a pre-release** for a beta. Once it
+is published, GitHub Actions tests and builds that tag, then attaches the zip and its SHA-256 to the release.
 
 ## How it works
 
