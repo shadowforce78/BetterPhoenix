@@ -101,5 +101,5 @@ update breaks something.
 
 ## Licences
 
-BetterPhoenix embeds [QuickJS-ng](https://github.com/quickjs-ng/quickjs), under the MIT licence
+BetterPhoenix is under the [MIT licence](LICENSE). It embeds [QuickJS-ng](https://github.com/quickjs-ng/quickjs), also under the MIT licence
 (`third_party/quickjs/LICENSE`).
