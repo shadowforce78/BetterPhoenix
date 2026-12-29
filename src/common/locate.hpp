@@ -50,59 +50,59 @@ namespace bp
         uint32_t page_mods_load = 0, page_load = 0; // what it does when it opens (an event); what page 0 does (nothing)
         uint32_t page_mods_section = 0;             // section it leaves
         uint32_t page_menu_lea = 0;                 // the cog's menu has its own copy of the section table
-        uint32_t page_case = 0, page_visible = 0;                     // content code of page 0, visible(page, flags)
+        uint32_t page_case = 0, page_visible = 0;   // content code of page 0, visible(page, flags)
         // Buttons in our tabs. Optional: btn_new is 0 without them.
         uint32_t btn_new = 0, btn_any = 0;  // Button::new(id, label), button -> element
         uint32_t div_new = 0, div_push = 0; // empty div, div.children.push(element)
         // Custom themes. Optional too.
-        uint32_t theme_lea1 = 0, theme_lea2 = 0, theme_lea3 = 0;       // lea reg, [theme table]
-        uint32_t theme_table = 0, theme_size = 0, theme_once = 0;      // four themes, and "0 = filled"
-        uint32_t theme_names = 0, theme_colors = 0;                    // sorted { pointer, length }
-        uint32_t theme_json = 0, theme_json_size = 0;                  // the file the table is filled from
-        uint32_t theme_skip = 0;                                       // jne: "this window already has this theme"
-        uint32_t theme_current = 0, theme_set = 0, theme_refresh = 0;  // (app), (id, app), (app)
-        uint32_t theme_id_off = 0, theme_mix_off = 0;                  // in the current theme; mix is 2 without gradient
-        uint32_t theme_call = 0, theme_rail = 0;                       // drawing of the server list, its third argument leads to app
+        uint32_t theme_lea1 = 0, theme_lea2 = 0, theme_lea3 = 0;      // lea reg, [theme table]
+        uint32_t theme_table = 0, theme_size = 0, theme_once = 0;     // four themes, and "0 = filled"
+        uint32_t theme_names = 0, theme_colors = 0;                   // sorted { pointer, length }
+        uint32_t theme_json = 0, theme_json_size = 0;                 // the file the table is filled from
+        uint32_t theme_skip = 0;                                      // jne: "this window already has this theme"
+        uint32_t theme_current = 0, theme_set = 0, theme_refresh = 0; // (app), (id, app), (app)
+        uint32_t theme_id_off = 0, theme_mix_off = 0;                 // in the current theme; mix is 2 without gradient
+        uint32_t theme_call = 0, theme_rail = 0;                      // drawing of the server list, its third argument leads to app
         // Translucent windows. Optional too: glass_set is 0 without it.
-        uint32_t glass_set = 0;                   // set_background_appearance(&window, kind): 0 opaque, 1 transparent
-        uint32_t glass_kind = 0, glass_hwnd = 0;  // position of both in the state of a window
+        uint32_t glass_set = 0;                  // set_background_appearance(&window, kind): 0 opaque, 1 transparent
+        uint32_t glass_kind = 0, glass_hwnd = 0; // position of both in the state of a window
         // "Share my activity" setting of the account. Optional too: act_set is 0 without it.
-        uint32_t act_session = 0;                               // (view id, view id, app) -> signed in account, or null
-        uint32_t act_client = 0, act_id = 0, act_second = 0;    // in an account: its client, its number ; (client) -> second number
-        uint32_t act_lock = 0, act_unlock = 0, act_state = 0;   // (guard, client, location), (guard), settings in the locked state
-        uint32_t act_read = 0, act_key = 0;                     // (settings, key) -> bool
-        uint32_t act_set = 0;                                   // (name, length, value, number, second number, app)
+        uint32_t act_session = 0;                             // (view id, view id, app) -> signed in account, or null
+        uint32_t act_client = 0, act_id = 0, act_second = 0;  // in an account: its client, its number ; (client) -> second number
+        uint32_t act_lock = 0, act_unlock = 0, act_state = 0; // (guard, client, location), (guard), settings in the locked state
+        uint32_t act_read = 0, act_key = 0;                   // (settings, key) -> bool
+        uint32_t act_set = 0;                                 // (name, length, value, number, second number, app)
         // Buttons next to the microphone one. Optional too: row_append is 0 without them.
-        uint32_t row_append = 0, row_child = 0;                 // call that adds the microphone to the row: (row, node) -> row
+        uint32_t row_append = 0, row_child = 0;                   // call that adds the microphone to the row: (row, node) -> row
         uint32_t node_new = 0, node_component = 0, node_push = 0; // (), (out, key, length, Rc<dyn Fn>, table, node), (node, component)
         // "X is typing...". Optional too: typing_call is 0 without it.
         uint32_t typing_call = 0, typing_due = 0; // call that decides whether to tell the others, and the function it calls
         // "Mark as read", for servers. Optional too: read_send is 0 without it.
-        uint32_t read_now = 0, read_collect = 0;  // (client) -> time ; (out, client, { ids, count, &time }, location)
-        uint32_t read_notify = 0, read_send = 0;  // (client, out + 0x18) ; (client, entries, count)
-        uint32_t read_free = 0;                   // (entries)
-        uint32_t read_map = 0, read_entry = 0;    // hash table of the servers in the locked state, size of its entries
+        uint32_t read_now = 0, read_collect = 0; // (client) -> time ; (out, client, { ids, count, &time }, location)
+        uint32_t read_notify = 0, read_send = 0; // (client, out + 0x18) ; (client, entries, count)
+        uint32_t read_free = 0;                  // (entries)
+        uint32_t read_map = 0, read_entry = 0;   // hash table of the servers in the locked state, size of its entries
         // Small buttons above the server list. Optional too: rail_call is 0 without it.
-        uint32_t rail_call = 0;                                     // draws the whole list: (out: a div, ...)
-        uint32_t div_full = 0, div_min = 0, div_fixed = 0;          // styles, (out, div): 100% wide and high ; may shrink to 0 ; never shrinks
-        uint32_t div_center = 0, div_pad = 0;                       // centers its children ; (out, div, pixels): space above and below
+        uint32_t rail_call = 0;                            // draws the whole list: (out: a div, ...)
+        uint32_t div_full = 0, div_min = 0, div_fixed = 0; // styles, (out, div): 100% wide and high ; may shrink to 0 ; never shrinks
+        uint32_t div_center = 0, div_pad = 0;              // centers its children ; (out, div, pixels): space above and below
         // Text in the tooltip of a server. Optional too: tip_lea is 0 without it.
-        uint32_t tip_lea = 0, tip_table = 0;      // lea rdx, [table of the closure that fills the tooltip], and that table
-        uint32_t tip_client = 0, tip_server = 0;  // in the closure: the client of the account, id of the server
+        uint32_t tip_lea = 0, tip_table = 0;                                                     // lea rdx, [table of the closure that fills the tooltip], and that table
+        uint32_t tip_client = 0, tip_server = 0;                                                 // in the closure: the client of the account, id of the server
         uint32_t srv_owner = 0, srv_boosts = 0, srv_locale = 0, srv_members = 0, srv_joined = 0; // in an entry of the table of the servers
-        uint32_t srv_roles = 0, srv_channels = 0; // same: pointer to the shared table of the roles ; { pointer, count } of 16 byte ids
-        uint32_t chan_map = 0, chan_get = 0, chan_type = 0; // channels in the locked state ; (map, &id) -> channel, or null ; its kind
-        uint32_t user_map = 0, user_get = 0;      // same for the users Discord knows
+        uint32_t srv_roles = 0, srv_channels = 0;                                                // same: pointer to the shared table of the roles ; { pointer, count } of 16 byte ids
+        uint32_t chan_map = 0, chan_get = 0, chan_type = 0;                                      // channels in the locked state ; (map, &id) -> channel, or null ; its kind
+        uint32_t user_map = 0, user_get = 0;                                                     // same for the users Discord knows
         // Lines of mods above the microphone. Optional too: panel_call is 0 without them.
-        uint32_t panel_call = 0, text_cut = 0;    // adds the row of the account to the card ; (out, text): one line, then "..."
-        uint32_t div_style = 0;                   // (div) -> its style, and where each field is in it: a kind and a number
+        uint32_t panel_call = 0, text_cut = 0; // adds the row of the account to the card ; (out, text): one line, then "..."
+        uint32_t div_style = 0;                // (div) -> its style, and where each field is in it: a kind and a number
         uint32_t st_size = 0, st_least = 0, st_grow = 0, st_shrink = 0, st_basis = 0, st_padding = 0, st_align = 0;
         // Permissions of a member, in the menu of a right click. Optional too: menu_call is 0 without it.
-        uint32_t menu_call = 0, menu_rows = 0;    // turns what the menu must have into rows: (out: Vec, entries, count, description, host, its table)
-        uint32_t menu_grow = 0, menu_item = 0;    // room for one more row: (Vec) ; how a row looks: (out, label, 0, 0)
-        uint32_t menu_guild = 0, menu_user = 0;   // in the description: { 1, id of the server } and the id of the user
-        uint32_t srv_people = 0;                  // in an entry of the table of the servers: { pointer, count } of the members Discord has loaded
-        uint32_t person_size = 0, person_id = 0, person_roles = 0;          // a member: its id, and { pointer, count } of the ids of its roles
+        uint32_t menu_call = 0, menu_rows = 0;                               // turns what the menu must have into rows: (out: Vec, entries, count, description, host, its table)
+        uint32_t menu_grow = 0, menu_item = 0;                               // room for one more row: (Vec) ; how a row looks: (out, label, 0, 0)
+        uint32_t menu_guild = 0, menu_user = 0;                              // in the description: { 1, id of the server } and the id of the user
+        uint32_t srv_people = 0;                                             // in an entry of the table of the servers: { pointer, count } of the members Discord has loaded
+        uint32_t person_size = 0, person_id = 0, person_roles = 0;           // a member: its id, and { pointer, count } of the ids of its roles
         uint32_t role_size = 0, role_name = 0, role_perms = 0, role_pos = 0; // a role, in the table of the roles. The id comes first
         // Permissions that a channel changes, in its menu. Optional too: room_call is 0 without it.
         uint32_t room_call = 0, room_clean = 0;   // last call of the function that makes the menu of a channel: (out: Vec, rows: Vec)
@@ -821,7 +821,8 @@ namespace bp
             const uint32_t a = one("0F B6 C3 48 69 C0 ?? ?? 00 00 48 8D 0D ?? ?? ?? ?? 48 01 C8 48 83 C0 60 48 83 C4 20 5B C3", 0, 0);
             const uint32_t b = !a ? 0 : one("0F B6 C3 48 69 C8 ?? ?? 00 00 48 8D 05 ?? ?? ?? ?? 48 01 C8 48 83 C4 20 5B C3", a, a + 0x4000);
             const uint32_t c = !a ? 0 : one("40 0F B6 C7 48 8D 0D ?? ?? ?? ?? 44 0F B6 0C 08 48 8D 0D ?? ?? ?? ?? 4C 63 04 81 49 01 C8 0F B6 C3 "
-                                            "48 69 C0 ?? ?? 00 00 48 8D 15 ?? ?? ?? ?? 48 01 C2", a, a + 0x4000);
+                                            "48 69 C0 ?? ?? 00 00 48 8D 15 ?? ?? ?? ?? 48 01 C2",
+                                            a, a + 0x4000);
             if (!a || !b || !c)
                 return fail("theme table: a reader is missing");
             o.theme_lea1 = a + 20, o.theme_lea2 = b + 20, o.theme_lea3 = c + 50;
@@ -991,7 +992,8 @@ namespace bp
                 return fail("activity: switch: " + count(r));
             const uint32_t key = get<uint8_t>(r[0] + 4), page = rel(r[0] + 37, 1, 5);
             const auto rd = scan("48 89 C2 E8 ?? ?? ?? ?? 90 44 8A BD ?? ?? 00 00 B9 ?? ?? ?? ?? 48 03 4D ?? 44 89 FA E8 ?? ?? ?? ?? 90 41 88 C4 "
-                                 "C6 45 ?? 01 4C 8D 6D ?? 4C 89 E9 E8", page, page + 0x100);
+                                 "C6 45 ?? 01 4C 8D 6D ?? 4C 89 E9 E8",
+                                 page, page + 0x100);
             if (rd.size() != 1)
                 return fail("activity: reader: " + count(rd));
             o.act_lock = rel(rd[0] + 3, 1, 5), o.act_state = get<uint32_t>(rd[0] + 17);
@@ -1109,7 +1111,8 @@ namespace bp
 
             // a gpui element inside a row: Discord does it for the outline of a message
             const auto m = scan("01 E8 ?? ?? ?? ?? 90 C6 85 ?? ?? ?? ?? 00 48 89 44 24 20 48 8D 15 ?? ?? ?? ?? 48 8D 4D ?? 41 B8 08 00 00 00 4C 8D 8D ?? ?? ?? ?? "
-                                "E8 ?? ?? ?? ?? 90 C6 85 ?? ?? ?? ?? 00 48 8D 55 ?? 48 89 D9 E8", uses[2][0], uses[2][0] + 0x180);
+                                "E8 ?? ?? ?? ?? 90 C6 85 ?? ?? ?? ?? 00 48 8D 55 ?? 48 89 D9 E8",
+                                uses[2][0], uses[2][0] + 0x180);
             if (m.size() != 1 || !named(m[0] + 19, kNames[2]))
                 return fail("account buttons: component: " + count(m));
             o.node_new = rel(m[0] + 1, 1, 5), o.node_push = rel(m[0] + 63, 1, 5);
@@ -1339,14 +1342,18 @@ namespace bp
             o.div_fixed = setter(frame + "48 C7 80 " + hex(shrink) + "01 00 00 00 " + copy, 29);
             o.div_center = setter(frame + "C6 80 " + hex(justify) + "04 " + copy, 29);
             o.div_pad = setter("55 56 48 83 EC 48 48 8D 6C 24 40 0F 29 75 F0 48 C7 45 E8 FE FF FF FF 66 0F 6F F2 48 89 CE 48 89 55 E0 48 89 D1 E8 ?? ?? ?? ?? 90 "
-                               "66 0F 7E F1 48 C1 E1 20 48 89 88 " + hex(padding) + "48 89 88 " + hex(padding + 16) + "41 B8 88 00 00 00", 37);
+                               "66 0F 7E F1 48 C1 E1 20 48 89 88 " +
+                                   hex(padding) + "48 89 88 " + hex(padding + 16) + "41 B8 88 00 00 00",
+                               37);
             if (!o.div_full || !o.div_min || !o.div_fixed || !o.div_center || !o.div_pad)
                 return fail("top buttons: unknown styles");
             // panel() writes these fields itself. Discord's own functions tell how: "centered" is 4, "the room that is left" is
             // 1, 1 and a basis of kind 2, "no minimum width" is 0, "all the width" is 1 of kind 2, and paddings are pixels, kind 0
             if (setter(frame + "C6 80 " + hex(align) + "04 " + copy, 29) && setter(frame + "48 C7 80 " + hex(least) + "00 00 00 00 " + copy, 29) &&
                 !scan(("48 BF 01 00 00 00 00 00 80 3F 48 89 B8 " + hex(grow) + "48 8B 4D F0 E8 ?? ?? ?? ?? 90 48 89 B8 " + hex(shrink) +
-                       "48 8B 4D F0 E8 ?? ?? ?? ?? 90 48 C7 80 " + hex(basis) + "02 00 00 00").c_str()).empty())
+                       "48 8B 4D F0 E8 ?? ?? ?? ?? 90 48 C7 80 " + hex(basis) + "02 00 00 00")
+                          .c_str())
+                     .empty())
                 o.div_style = style, o.st_size = size, o.st_least = least, o.st_grow = grow, o.st_shrink = shrink, o.st_basis = basis,
                 o.st_padding = padding, o.st_align = align;
             o.rail_call = c;
@@ -1416,7 +1423,8 @@ namespace bp
                 return fail("member menu: account: " + count(c));
             // the description starts with the server; the user comes later. It is built on the stack, then copied
             const auto d = scan("4C 8B 85 ?? ?? ?? ?? 41 F6 C0 01 48 8B 95 ?? ?? ?? ?? 4C 8B 8D ?? ?? ?? ?? 4C 0F 45 CA 31 C0 48 89 85 ?? ?? ?? ?? 48 89 85 ?? ?? ?? ?? 48 8B 8D ?? ?? ?? ?? "
-                                "48 89 8D ?? ?? 00 00 4C 89 45 ?? 48 89 55 ??", describe, describe + 0x1000);
+                                "48 89 8D ?? ?? 00 00 4C 89 45 ?? 48 89 55 ??",
+                                describe, describe + 0x1000);
             if (d.size() != 1 || get<uint8_t>(d[0] + 66) != get<uint8_t>(d[0] + 62) + 8)
                 return fail("member menu: description: " + count(d));
             const uint32_t start = get<uint8_t>(d[0] + 62), user = get<uint32_t>(d[0] + 55) - start;
@@ -1469,7 +1477,8 @@ namespace bp
             if (m.size() != 1)
                 return fail("member menu: members: " + count(m));
             const auto e = scan("49 8B 84 24 ?? ?? ?? FF 48 39 C2 0F 83 ?? ?? ?? ?? 49 8B 9C 24 ?? ?? ?? FF 4C 69 F2 ?? ?? 00 00 49 8B 84 24 ?? ?? ?? FF 49 8B 8C 24 ?? ?? ?? FF "
-                                "48 83 C1 10 F3 42 0F 6F 44 33 ??", m[0], m[0] + 0x80);
+                                "48 83 C1 10 F3 42 0F 6F 44 33 ??",
+                                m[0], m[0] + 0x80);
             const auto h = scan("48 8D 4D D0 E8", m[0], m[0] + 0xa0);
             if (e.size() != 1 || h.size() != 1 || get<uint32_t>(e[0] + 36) != o.srv_owner - o.read_entry || get<uint32_t>(e[0] + 44) != o.srv_roles - o.read_entry)
                 return fail("member menu: unexpected members: " + count(e));
@@ -1751,29 +1760,30 @@ namespace bp
     };
 
 // ---- fichier d'adresses : une ligne « nom valeur », puis « icon Nom » dans l'ordre
-#define BP_FIELDS(X)                                                                                                             \
-    X(timestamp)                                                                                                                 \
-    X(image_size) X(loop_lea) X(loop_cmp) X(loop_end) X(table) X(table_count) X(row_call) X(tile_fn)                             \
-        X(text_call) X(text_fn) X(draw_call) X(draw_fn) X(vt_lea) X(vtable) X(items_off) X(tile_tag) X(default_icon)             \
-            X(page_sec_lea1) X(page_sec_lea2) X(page_sec_lea3) X(page_sections) X(page_section_count) X(page_icon_lea)           \
-                X(page_icons) X(page_count) X(page_label) X(page_label_tail) X(page_filter) X(page_call) X(page_loc) X(page_any) \
-                    X(page_text) X(page_child) X(page_flex) X(page_col) X(page_gap) X(page_alt) X(page_alt_label) X(page_alt_case) X(page_case)         \
-                        X(page_visible) X(theme_lea1) X(theme_lea2) X(theme_lea3)    \
-                        X(theme_table) X(theme_size) X(theme_once) X(theme_names) X(theme_colors) X(theme_json) X(theme_json_size)   \
-                            X(theme_skip) X(theme_current) X(theme_set) X(theme_refresh) X(theme_id_off) X(theme_mix_off)            \
-                                X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd) X(btn_new) X(btn_any) X(div_new) X(div_push) \
-                                    X(act_session) X(act_client) X(act_id) X(act_second) X(act_lock) X(act_unlock) X(act_state) X(act_read) X(act_key) X(act_set) \
-                                    X(page_mods) X(page_mods_label) X(page_mods_case) X(page_mods_load) X(page_load) X(page_mods_section) X(page_menu_lea) \
-                                    X(row_append) X(row_child) X(node_new) X(node_component) X(node_push) \
-                                    X(typing_call) X(typing_due) \
-                                    X(read_now) X(read_collect) X(read_notify) X(read_send) X(read_free) X(read_map) X(read_entry) \
-                                    X(rail_call) X(div_full) X(div_min) X(div_fixed) X(div_center) X(div_pad) \
-                                    X(tip_lea) X(tip_table) X(tip_client) X(tip_server) X(srv_owner) X(srv_boosts) X(srv_locale) X(srv_members) X(srv_joined) \
-                                    X(srv_roles) X(srv_channels) X(chan_map) X(chan_get) X(chan_type) X(user_map) X(user_get) \
-                                    X(panel_call) X(text_cut) X(div_style) X(st_size) X(st_least) X(st_grow) X(st_shrink) X(st_basis) X(st_padding) X(st_align) \
-                                    X(menu_call) X(menu_rows) X(menu_grow) X(menu_item) X(menu_guild) X(menu_user) X(srv_people) X(person_size) X(person_id) X(person_roles) \
-                                    X(role_size) X(role_name) X(role_perms) X(role_pos) \
-                                    X(room_call) X(room_clean) X(room_id) X(room_app) X(chan_guild) X(chan_parent) X(chan_rules)
+#define BP_FIELDS(X)                                                                                                                                                                                                 \
+    X(timestamp)                                                                                                                                                                                                     \
+    X(image_size)                                                                                                                                                                                                    \
+    X(loop_lea) X(loop_cmp) X(loop_end) X(table) X(table_count) X(row_call) X(tile_fn)                                                                                                                               \
+        X(text_call) X(text_fn) X(draw_call) X(draw_fn) X(vt_lea) X(vtable) X(items_off) X(tile_tag) X(default_icon)                                                                                                 \
+            X(page_sec_lea1) X(page_sec_lea2) X(page_sec_lea3) X(page_sections) X(page_section_count) X(page_icon_lea)                                                                                               \
+                X(page_icons) X(page_count) X(page_label) X(page_label_tail) X(page_filter) X(page_call) X(page_loc) X(page_any)                                                                                     \
+                    X(page_text) X(page_child) X(page_flex) X(page_col) X(page_gap) X(page_alt) X(page_alt_label) X(page_alt_case) X(page_case)                                                                      \
+                        X(page_visible) X(theme_lea1) X(theme_lea2) X(theme_lea3)                                                                                                                                    \
+                            X(theme_table) X(theme_size) X(theme_once) X(theme_names) X(theme_colors) X(theme_json) X(theme_json_size)                                                                               \
+                                X(theme_skip) X(theme_current) X(theme_set) X(theme_refresh) X(theme_id_off) X(theme_mix_off)                                                                                        \
+                                    X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd) X(btn_new) X(btn_any) X(div_new) X(div_push)                                                                \
+                                        X(act_session) X(act_client) X(act_id) X(act_second) X(act_lock) X(act_unlock) X(act_state) X(act_read) X(act_key) X(act_set)                                                \
+                                            X(page_mods) X(page_mods_label) X(page_mods_case) X(page_mods_load) X(page_load) X(page_mods_section) X(page_menu_lea)                                                   \
+                                                X(row_append) X(row_child) X(node_new) X(node_component) X(node_push)                                                                                                \
+                                                    X(typing_call) X(typing_due)                                                                                                                                     \
+                                                        X(read_now) X(read_collect) X(read_notify) X(read_send) X(read_free) X(read_map) X(read_entry)                                                               \
+                                                            X(rail_call) X(div_full) X(div_min) X(div_fixed) X(div_center) X(div_pad)                                                                                \
+                                                                X(tip_lea) X(tip_table) X(tip_client) X(tip_server) X(srv_owner) X(srv_boosts) X(srv_locale) X(srv_members) X(srv_joined)                            \
+                                                                    X(srv_roles) X(srv_channels) X(chan_map) X(chan_get) X(chan_type) X(user_map) X(user_get)                                                        \
+                                                                        X(panel_call) X(text_cut) X(div_style) X(st_size) X(st_least) X(st_grow) X(st_shrink) X(st_basis) X(st_padding) X(st_align)                  \
+                                                                            X(menu_call) X(menu_rows) X(menu_grow) X(menu_item) X(menu_guild) X(menu_user) X(srv_people) X(person_size) X(person_id) X(person_roles) \
+                                                                                X(role_size) X(role_name) X(role_perms) X(role_pos)                                                                                  \
+                                                                                    X(room_call) X(room_clean) X(room_id) X(room_app) X(chan_guild) X(chan_parent) X(chan_rules)
 
     inline std::string to_text(const Offsets &o)
     {
