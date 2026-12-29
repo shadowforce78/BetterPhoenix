@@ -34,17 +34,66 @@ interface AccountButton {
  */
 /** Discord's own names for the permissions of a server. */
 type Permission =
-    | "CREATE_INSTANT_INVITE" | "KICK_MEMBERS" | "BAN_MEMBERS" | "MANAGE_CHANNELS" | "MANAGE_GUILD" | "ADD_REACTIONS"
-    | "VIEW_AUDIT_LOG" | "PRIORITY_SPEAKER" | "STREAM" | "VIEW_CHANNEL" | "SEND_MESSAGES" | "SEND_TTS_MESSAGES"
-    | "MANAGE_MESSAGES" | "EMBED_LINKS" | "ATTACH_FILES" | "READ_MESSAGE_HISTORY" | "MENTION_EVERYONE" | "USE_EXTERNAL_EMOJIS"
-    | "VIEW_GUILD_INSIGHTS" | "CONNECT" | "SPEAK" | "MUTE_MEMBERS" | "DEAFEN_MEMBERS" | "MOVE_MEMBERS" | "USE_VAD"
-    | "CHANGE_NICKNAME" | "MANAGE_NICKNAMES" | "MANAGE_ROLES" | "MANAGE_WEBHOOKS" | "MANAGE_GUILD_EXPRESSIONS"
-    | "USE_APPLICATION_COMMANDS" | "REQUEST_TO_SPEAK" | "MANAGE_EVENTS" | "MANAGE_THREADS" | "CREATE_PUBLIC_THREADS"
-    | "CREATE_PRIVATE_THREADS" | "USE_EXTERNAL_STICKERS" | "SEND_MESSAGES_IN_THREADS" | "USE_EMBEDDED_ACTIVITIES"
-    | "MODERATE_MEMBERS" | "VIEW_CREATOR_MONETIZATION_ANALYTICS" | "USE_SOUNDBOARD" | "CREATE_GUILD_EXPRESSIONS" | "CREATE_EVENTS"
-    | "USE_EXTERNAL_SOUNDS" | "SEND_VOICE_MESSAGES" | "SET_VOICE_CHANNEL_STATUS" | "SEND_POLLS" | "USE_EXTERNAL_APPS"
-    | "PIN_MESSAGES" | "BYPASS_SLOWMODE";
-type ServerDetail = "owner" | "created" | "joined" | "members" | "channels" | "roles" | "boosts" | "language";
+    | "CREATE_INSTANT_INVITE"
+    | "KICK_MEMBERS"
+    | "BAN_MEMBERS"
+    | "MANAGE_CHANNELS"
+    | "MANAGE_GUILD"
+    | "ADD_REACTIONS"
+    | "VIEW_AUDIT_LOG"
+    | "PRIORITY_SPEAKER"
+    | "STREAM"
+    | "VIEW_CHANNEL"
+    | "SEND_MESSAGES"
+    | "SEND_TTS_MESSAGES"
+    | "MANAGE_MESSAGES"
+    | "EMBED_LINKS"
+    | "ATTACH_FILES"
+    | "READ_MESSAGE_HISTORY"
+    | "MENTION_EVERYONE"
+    | "USE_EXTERNAL_EMOJIS"
+    | "VIEW_GUILD_INSIGHTS"
+    | "CONNECT"
+    | "SPEAK"
+    | "MUTE_MEMBERS"
+    | "DEAFEN_MEMBERS"
+    | "MOVE_MEMBERS"
+    | "USE_VAD"
+    | "CHANGE_NICKNAME"
+    | "MANAGE_NICKNAMES"
+    | "MANAGE_ROLES"
+    | "MANAGE_WEBHOOKS"
+    | "MANAGE_GUILD_EXPRESSIONS"
+    | "USE_APPLICATION_COMMANDS"
+    | "REQUEST_TO_SPEAK"
+    | "MANAGE_EVENTS"
+    | "MANAGE_THREADS"
+    | "CREATE_PUBLIC_THREADS"
+    | "CREATE_PRIVATE_THREADS"
+    | "USE_EXTERNAL_STICKERS"
+    | "SEND_MESSAGES_IN_THREADS"
+    | "USE_EMBEDDED_ACTIVITIES"
+    | "MODERATE_MEMBERS"
+    | "VIEW_CREATOR_MONETIZATION_ANALYTICS"
+    | "USE_SOUNDBOARD"
+    | "CREATE_GUILD_EXPRESSIONS"
+    | "CREATE_EVENTS"
+    | "USE_EXTERNAL_SOUNDS"
+    | "SEND_VOICE_MESSAGES"
+    | "SET_VOICE_CHANNEL_STATUS"
+    | "SEND_POLLS"
+    | "USE_EXTERNAL_APPS"
+    | "PIN_MESSAGES"
+    | "BYPASS_SLOWMODE";
+type ServerDetail =
+    | "owner"
+    | "created"
+    | "joined"
+    | "members"
+    | "channels"
+    | "roles"
+    | "boosts"
+    | "language";
 
 interface PanelOptions {
     /** First line, in bold. Cut when it is too long. */
@@ -65,7 +114,9 @@ interface PanelOptions {
 interface Panel {
     readonly title: string;
     readonly text: string;
-    readonly buttons: readonly Required<NonNullable<PanelOptions["buttons"]>[number]>[];
+    readonly buttons: readonly Required<
+        NonNullable<PanelOptions["buttons"]>[number]
+    >[];
     /** Changes what is given and keeps the rest. */
     update(changes: PanelOptions): void;
     /** Removes the panel. It cannot be used afterwards. */
@@ -91,7 +142,12 @@ declare const phoenix: {
     /** For example "2.0.102170". */
     readonly discordVersion: string;
     /** The contents of mod.json, plus the mod id (its folder name). */
-    readonly mod: { readonly id: string; readonly name?: string; readonly version?: string; readonly [key: string]: unknown };
+    readonly mod: {
+        readonly id: string;
+        readonly name?: string;
+        readonly version?: string;
+        readonly [key: string]: unknown;
+    };
     readonly ui: {
         /** Adds a button at the bottom of the server list. 32 in total, shared by all mods. */
         addServerButton(options: {
@@ -176,20 +232,25 @@ declare const phoenix: {
          * roles itself: the mod gives the texts and does not see who was clicked. Null removes it.
          * Each text is 60 bytes at most. Throws when not available, or when another mod already has it.
          */
-        setPermissionsMenu(menu: {
-            /** The groups, in order. A permission that is in no group is never shown. ADMINISTRATOR has its own text. */
-            groups: { label: string; permissions: { [name in Permission]?: string } }[];
-            label?: string;
-            /** Instead of the groups, for those who can do everything. */
-            owner?: string;
-            administrator?: string;
-            /** When Discord has not loaded that member. */
-            unknown?: string;
-            /** When nothing is allowed. */
-            none?: string;
-            /** Opens the list of the roles. */
-            roles?: string;
-        } | null): void;
+        setPermissionsMenu(
+            menu: {
+                /** The groups, in order. A permission that is in no group is never shown. ADMINISTRATOR has its own text. */
+                groups: {
+                    label: string;
+                    permissions: { [name in Permission]?: string };
+                }[];
+                label?: string;
+                /** Instead of the groups, for those who can do everything. */
+                owner?: string;
+                administrator?: string;
+                /** When Discord has not loaded that member. */
+                unknown?: string;
+                /** When nothing is allowed. */
+                none?: string;
+                /** Opens the list of the roles. */
+                roles?: string;
+            } | null,
+        ): void;
     };
     /** Music and videos that play on this computer, in any program that tells Windows about them: Spotify, browsers... */
     readonly media: {
