@@ -83,6 +83,39 @@ label is not drawn here either.
 All mods share 4 of these buttons, two per line. On a Discord version where this is not possible, the button goes to the
 bottom of the server list instead, without the red.
 
+### `phoenix.ui.addPanel({ title, text, buttons })`
+
+Adds a line above the microphone: a title in bold, a second line of text, and up to 5 buttons on the right, each with a
+`label`, an `icon`, `danger` and an `onClick`. Texts that are too long are cut with "...". There is room for 3 panels in
+total, shared by all mods. `update` changes what you give it, and `remove` takes the panel away:
+
+```js
+const panel = phoenix.ui.addPanel({
+    title: 'Focus',
+    text: '25 minutes left',
+    buttons: [{ label: 'Stop', icon: 'XLarge', onClick: panel => panel.remove() }],
+});
+panel.update({ text: '24 minutes left' });
+```
+
+`phoenix.ui.hasPanels` is `false`, and `addPanel` throws, when this version of Discord is not supported.
+
+### `phoenix.media`
+
+What plays on this computer, in any program that tells Windows about it: Spotify, most players, browsers. This is what the
+volume panel of Windows shows. `players` is the current list, and `onChange` calls you with it each time something changes.
+Each player has `app`, `title`, `artist`, `playing`, `canToggle`, `canNext` and `canPrevious`:
+
+```js
+phoenix.media.onChange(players => {
+    const spotify = players.find(p => /spotify/i.test(p.app));
+    console.log(spotify ? `${spotify.artist} - ${spotify.title}` : 'nothing');
+});
+```
+
+`toggle(player)`, `next(player)` and `previous(player)` do what the buttons of the player do. Windows has no volume, no
+playlist and no search for this. See `mods/music-controls`.
+
 ### `phoenix.activity`
 
 The *Share my activity* setting of the account: whether others see the game you are playing.
@@ -133,6 +166,30 @@ A line whose value is unknown or zero is left out. The mod never sees the values
 
 Each call replaces the lines of your mod, 10 at most, and an empty list removes them. `phoenix.servers.hasDetails` is
 `false`, and `setDetails` throws, when this version of Discord is not supported.
+
+### `phoenix.servers.setPermissionsMenu(menu)`
+
+Adds the permissions of a member to the menu that opens with a right click on them, on a server. The mod says once what to
+write; BetterPhoenix reads the roles when the menu opens:
+
+```js
+phoenix.servers.setPermissionsMenu({
+    label: 'Permissions',
+    groups: [
+        { label: 'Moderation', permissions: { KICK_MEMBERS: 'Kick Members', BAN_MEMBERS: 'Ban Members' } },
+        { label: 'Text', permissions: { SEND_MESSAGES: 'Send Messages' } },
+    ],
+});
+```
+
+Each group becomes a menu with only what is allowed, and is left out when nothing is. The names on the left are those of
+Discord: `phoenix.d.ts` has them all, and an unknown one throws. The last menu lists the roles of the member, the highest one
+first, with what each one allows. The other texts can be changed too: `owner` and `administrator` (they can do everything),
+`unknown` (Discord has not loaded that member), `none` (nothing is allowed) and `roles`.
+
+These are the permissions of the whole server: what a channel changes is not counted. The mod never learns who was clicked.
+Only one mod at a time can use this menu, the next one gets an error; `null` gives it back. `hasPermissionsMenu` is `false`
+when this version of Discord is not supported. See `mods/permissions-viewer`.
 
 ### `phoenix.typing`
 

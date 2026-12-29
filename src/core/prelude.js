@@ -52,6 +52,47 @@
         static click(id) { const b = buttons.get(id); if (b) return b.#onClick.call(b, b); }
     }
 
+    const panels = new Map(); // by id: the buttons of a panel have the numbers that follow it
+    class Panel {
+        #id = 0; #title; #text; #buttons; #look;
+        constructor({ title = '', text = '', buttons = [] } = {}) { this.#set(title, text, buttons); }
+        #set(title, text, buttons) {
+            title = String(title);
+            text = String(text);
+            buttons = Array.from(buttons, ({ label = '', icon = 'PuzzlePiece', danger = false, onClick } = {}) =>
+                Object.freeze({ label: String(label), icon: String(icon), danger: Boolean(danger), onClick: fn(onClick, 'onClick') }));
+            const look = JSON.stringify([title, text, buttons]);
+            if (look !== this.#look) {
+                this.#id = N.setPanel(this.#id, title, text, buttons.flatMap(b => [b.label, b.icon, b.danger]));
+                panels.set(this.#id, this);
+            }
+            this.#look = look;
+            this.#title = title;
+            this.#text = text;
+            this.#buttons = Object.freeze(buttons);
+        }
+        get title() { return this.#title; }
+        get text() { return this.#text; }
+        get buttons() { return this.#buttons; }
+        /** what is not given does not change; drawn once, and only if something looks different */
+        update({ title = this.#title, text = this.#text, buttons = this.#buttons } = {}) {
+            if (!this.#id) throw new Error('this panel was removed');
+            this.#set(title, text, buttons);
+        }
+        remove() {
+            if (!this.#id) return;
+            N.removePanel(this.#id);
+            panels.delete(this.#id);
+            this.#id = 0;
+        }
+        static click(id) {
+            for (const p of panels.values()) {
+                const b = id > p.#id ? p.#buttons[id - p.#id - 1] : undefined;
+                if (b) return b.onClick.call(p, p);
+            }
+        }
+    }
+
     let store = null;
     const load = () => store ??= Object.assign(Object.create(null), JSON.parse(N.readStore() || '{}'));
     const storage = {
@@ -79,6 +120,30 @@
         onChange(f) { fn(f, 'onChange'); const w = { f }; watchers.add(w); return () => { watchers.delete(w); }; },
     };
 
+    const listeners = new Set();
+    const command = what => player => N.media(String(player?.app ?? player), what);
+    const media = {
+        get available() { return N.players() !== null; },
+        get players() {
+            const flat = N.players() ?? [], all = [];
+            for (let i = 0; i < flat.length; i += 7) {
+                const [app, title, artist, playing, canToggle, canNext, canPrevious] = flat.slice(i, i + 7);
+                all.push(Object.freeze({ app, title, artist, playing, canToggle, canNext, canPrevious }));
+            }
+            return all;
+        },
+        onChange(f) {
+            fn(f, 'onChange');
+            N.players(); // starts watching
+            const w = { f };
+            listeners.add(w);
+            return () => { listeners.delete(w); };
+        },
+        toggle: command(0),
+        next: command(1),
+        previous: command(2),
+    };
+
     const typing = {
         get hidden() { return N.typing(); },
         setHidden(value) {
@@ -103,6 +168,19 @@
                 if (parts.length !== 2) throw new TypeError('setDetails: the text needs {} once, where the value goes');
                 return [String(show), ...parts];
             }));
+        },
+        get hasPermissionsMenu() { return N.hasPermissions(); },
+        setPermissionsMenu(menu) {
+            if (menu === null) return N.setPermissions(null);
+            if (typeof menu !== 'object' || !Array.isArray(menu.groups)) throw new TypeError('setPermissionsMenu needs { groups: [{ label, permissions }] }, or null');
+            const texts = { label: 'Permissions', owner: 'Owner: everything', administrator: 'Administrator: everything', unknown: 'Not known', none: 'Nothing', roles: 'Roles' };
+            N.setPermissions([
+                ...Object.keys(texts).map(k => String(menu[k] ?? texts[k])),
+                ...menu.groups.flatMap(({ label, permissions }) => {
+                    const all = Object.entries(permissions);
+                    return [String(label), String(all.length), ...all.flat().map(String)];
+                }),
+            ]);
         },
     };
 
@@ -132,19 +210,26 @@
             addServerButton: options => new Button(options),
             addAccountButton: options => new Button(options, 1),
             addTopButton: options => new Button(options, 2),
+            get hasPanels() { return N.hasPanels(); },
+            addPanel: options => new Panel(options),
             icons: Object.freeze(info.icons),
         }),
         effects: Object.freeze({
             rain({ image, count = 40, size = 60 } = {}) { N.rain(String(image ?? ''), count | 0, size | 0); },
         }),
         activity: Object.freeze(activity),
+        media: Object.freeze(media),
         typing: Object.freeze(typing),
         servers: Object.freeze(servers),
         storage: Object.freeze(storage),
     }));
 
     return Object.freeze({
-        click: id => Button.click(id),
+        click: id => buttons.has(id) ? Button.click(id) : Panel.click(id),
+        async players() {
+            const now = media.players;
+            await Promise.all([...listeners].map(async w => w.f(now)));
+        },
         marked(count) {
             const all = waiting;
             waiting = [];

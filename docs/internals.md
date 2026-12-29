@@ -20,11 +20,13 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for typing |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for the menu of a member, one for the lines above the microphone, one for typing |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
-| `src/core/account.cpp` | buttons next to the microphone, the *Share my activity* setting, and marking servers as read |
+| `src/core/account.cpp` | buttons next to the microphone, lines above it, the *Share my activity* setting, and marking servers as read |
+| `src/core/media.cpp` | what plays on this computer, asked to Windows |
 | `src/core/details.cpp` | lines that mods add to the tooltips of the servers |
+| `src/core/member.cpp` | permissions of a member, in the menu of a right click on them |
 | `src/core/element.hpp` | layout of Discord's own elements, shared by the files that build some |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
 | `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text and buttons |
@@ -201,6 +203,23 @@ left. The list is not modified. Without buttons, nothing is added at all.
 The layout uses five of Discord's small style functions. Each one writes a single field, so the locator checks which one:
 gpui can print a style, and that code pairs each field with its name (`justify_content`, `padding`...).
 
+### Lines above the microphone
+
+The card at the bottom left is a column: the call in progress when there is one, then the row with the microphone, added
+last. The call that adds this row goes to `hook_panel`, which first adds one more component, made like the one of the
+buttons. It draws a column of lines, and the card grows upwards.
+
+The locator starts from the function that builds the row, follows it to the only one that receives it, and checks that this
+one names `user-panels` and ends with the call. The styles that have no simple function of their own (padding, sharing the
+width) are written in the style of our own divs, at the places that Discord's names for these fields give.
+
+### Music
+
+`media.cpp` uses `GlobalSystemMediaTransportControlsSessionManager`, from Windows, on a thread of its own that starts when a
+mod first uses `phoenix.media`. It looks once a second, and more often after a command. There is no account, no token and no
+request to Spotify. The compiler has no headers for it, so the functions are called by their place in the tables, taken from
+the Windows SDK.
+
 ## Typing notices
 
 Discord calls one function each time the text of a message changes. It asks another one whether the others must be told
@@ -243,6 +262,30 @@ owner and the roles are checked once more against the function that computes per
 user with the owner. The creation date is part of the number of the server.
 
 Each text is kept forever, once: Discord may still point to it. That is a few bytes for each server you point at.
+
+## Permissions of a member
+
+Discord makes the menu of a right click in three steps: it writes down what the menu must have, with the ids of the server and
+of the user; one function turns that into a list of rows; another removes the lines that separate nothing. The call to the
+second one is the patch: `hook_rows` calls the original, then adds a line and a row to the list, with Discord's own function to
+make the list grow, since Discord frees it. Menus of private messages have no server, and are left as they are.
+
+A row is 0x220 bytes: what it is, a closure, and its look, which Discord's own code makes from a label. A row that opens
+another menu has a closure that returns the list of its rows. Discord calls it when that menu is needed, then uses the same
+code at every level, so menus can be nested. Ours are static objects: a kind and a number, a table with nothing to free, and a
+count of references that starts too high to reach zero. They read a copy of the roles made at the right click.
+
+The permissions are computed like Discord does: everything for the owner, else what @everyone and the roles of the member
+allow, and everything if that includes *Administrator*. Several pieces of code must agree before anything is installed:
+
+- the code that checks what a member may do gives the list of members, and their roles. It must read the owner and the roles
+  of the server where the tooltips already found them;
+- the function it calls gives the size of a role and its permissions;
+- the code that saves a role to disk names each field: `permissions` must be at the same place, `name` and `position` come
+  from there.
+
+The roles are read under Discord's lock, and nothing is asked to the network. A member that Discord has not loaded is shown as
+not known, rather than with the permissions of everybody. The emulation compares the result with Discord's own function.
 
 ## Finding addresses
 
@@ -335,7 +378,7 @@ The last two need a copy of `Discord.exe`, which cannot be distributed. Run them
 pip install ziglang unicorn pefile capstone
 g++ -std=c++20 -O2 tests/locate_test.cpp -o /tmp/locate
 /tmp/locate Discord.exe /tmp/offsets.txt
-python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/account.cpp src/core/details.cpp src/core/theme.cpp src/core/css.cpp
+python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/account.cpp src/core/details.cpp src/core/member.cpp src/core/theme.cpp src/core/css.cpp
 python tests/emulate.py Discord.exe /tmp/offsets.txt /tmp/ui_shim.dll
 ```
 

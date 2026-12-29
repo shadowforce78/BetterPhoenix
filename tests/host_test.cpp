@@ -12,9 +12,12 @@ namespace fs = std::filesystem;
 static std::mutex mx;
 static std::string logs;
 static std::map<uint32_t, std::string> btn;
-static std::atomic<int> reads, tops;
+static std::atomic<int> reads, tops, watched;
+static int drawn;
+static std::map<uint32_t, std::string> panels;
+static std::string orders;
 static int rains, asked = -1, hidden = -1;
-static std::string problem = "?", details = "?";
+static std::string problem = "?", details = "?", rights = "?";
 static std::vector<ModInfo> mods;
 static bool running(const std::string &id, bool want)
 {
@@ -84,10 +87,21 @@ int main()
     fs::copy("mods/invisible-typing", m / "invisible-typing", fs::copy_options::recursive);
     fs::copy("mods/read-all", m / "read-all", fs::copy_options::recursive);
     fs::copy("mods/server-details", m / "server-details", fs::copy_options::recursive);
+    fs::copy("mods/permissions-viewer", m / "permissions-viewer", fs::copy_options::recursive);
+    fs::copy("mods/music-controls", m / "music-controls", fs::copy_options::recursive);
+    mk("panneau", "const u=phoenix.ui, no=(n,f)=>{try{f();console.log('ACCEPTE',n)}catch(e){console.log('PAN'+n,e.name)}}; const b=n=>({label:'l'+n,icon:'Star',onClick(p){console.log('PANCLIC',n,p===q);p.remove()}});"
+                  "no(1,()=>u.addPanel({buttons:[{label:'x',icon:'Nope',onClick(){}}]})); no(2,()=>u.addPanel({buttons:[{label:'x'}]})); no(3,()=>u.addPanel({buttons:[1,2,3,4,5,6].map(b)})); no(4,()=>phoenix.media.onChange(1));"
+                  "const q=u.addPanel({title:'Q',buttons:[b(1),b(2)]}); q.update({text:'t'}); q.update({text:'t'}); console.log('PANNEAU',u.hasPanels,q.title,q.text,q.buttons.length);"
+                  "phoenix.ui.addServerButton({label:'pan',onClick(){no(5,()=>q.update({title:'z'}))}})");
     mk("infos", "const s=phoenix.servers; const no=(n,x)=>{try{s.setDetails(x);console.log('ACCEPTE',n)}catch(e){console.log('INFO'+n,e.name,e.message)}};"
                 "no(1,[{show:'token'}]); no(2,'owner'); no(3,[{show:'owner',text:'x'}]); no(4,[{show:'owner',text:'{}'+'x'.repeat(61)}]); no(5,Array(11).fill({show:'owner'})); no(6,[null]);"
                 "console.log('INFOS',s.hasDetails); s.setDetails([{show:'roles',text:'\xe2\x9c\xa8 {} r'},{show:'boosts'}]);"
                 "phoenix.ui.addServerButton({label:'moins',onClick(){s.setDetails([])}})");
+    mk("menu", "const s=phoenix.servers; const no=(n,x)=>{try{s.setPermissionsMenu(x);console.log('ACCEPTE',n)}catch(e){console.log('MENU'+n,e.name,e.message)}};"
+               "no(1,{}); no(2,undefined); no(3,{groups:[{label:'a',permissions:{FLY:'x'}}]}); no(4,{groups:[{label:'x'.repeat(61),permissions:{}}]}); no(5,{groups:[{label:'',permissions:{}}]}); no(6,{label:'',groups:[]});"
+               "console.log('MENU',s.hasPermissionsMenu); s.setPermissionsMenu(null);"
+               "phoenix.ui.addServerButton({label:'prend',onClick(){s.setPermissionsMenu({roles:'R',groups:[{label:'G',permissions:{SPEAK:'s',BYPASS_SLOWMODE:'b'}},{label:'V',permissions:{}}]})}});"
+               "phoenix.ui.addServerButton({label:'vole',onClick(){no(7,{groups:[]})}}); phoenix.ui.addServerButton({label:'rend',onClick(){s.setPermissionsMenu(null)}})");
     mk("lu", "const s=phoenix.servers; await s.markAllRead().catch(e=>console.log('SANS CLIC',e.message)); setTimeout(()=>s.markAllRead().catch(e=>console.log('MINUTEUR',e.message)),1);"
              "phoenix.ui.addServerButton({label:'tard',async onClick(){await new Promise(r=>setTimeout(r,20)); s.markAllRead().catch(e=>console.log('TROP TARD',e.message))}});"
              "phoenix.ui.addServerButton({label:'vite',onClick(){s.markAllRead().catch(e=>console.log('VITE',e.message))}})");
@@ -117,14 +131,39 @@ int main()
     p.remove_account_button = [](uint32_t b) { std::lock_guard g(mx); btn.erase(b); };
     p.set_activity = [](bool s) { std::lock_guard g(mx); asked = s; };
     p.mark_read = [] { reads++; };
+    p.set_panel = [&](uint32_t id, const Panel *x)
+    {
+        std::lock_guard g(mx);
+        if (!id)
+            id = 0x90000000u + ++next * 16;
+        if (!x)
+            return panels.erase(id), id;
+        std::string s = x->title + "/" + x->text;
+        for (auto &b : x->buttons)
+            s += "/" + b.label + ":" + p.icons[b.icon];
+        return drawn++, panels[id] = s, id;
+    };
+    p.watch_media = [] { watched++; host_players({{"opera", "Vid\xc3\xa9o", "Someone", true, true, false, false}, {"Spotify.exe", "Song", "Singer", true, true, true, true}}); };
+    p.media_command = [](const std::string &app, MediaCommand c) { std::lock_guard g(mx); orders += app + std::to_string((int)c) + " "; };
     p.set_details = [](const std::vector<Detail> &l) { std::lock_guard g(mx); details.clear(); for (auto &x : l) details += x.before + "<" + kDetailNames[(int)x.kind] + ">" + x.after + "|"; };
+    p.set_permissions = [](const PermissionsMenu *x)
+    {
+        std::lock_guard g(mx);
+        rights = !x ? "" : x->label + "/" + x->owner + "/" + x->administrator + "/" + x->unknown + "/" + x->none + "/" + x->roles;
+        for (size_t i = 0; x && i < x->groups.size(); i++)
+        {
+            rights += "|" + x->groups[i].label;
+            for (auto &[bit, name] : x->groups[i].names)
+                rights += "," + std::to_string(bit) + name;
+        }
+    };
     p.hide_typing = [](bool h) { std::lock_guard g(mx); hidden = h; };
     p.mods_switched = [](const std::string &s) { std::lock_guard l(mx); problem = s; };
-    p.icons = {"PuzzlePiece", "Star", "GameController", "Keyboard", "DoubleCheckmark", "CircleQuestion", "CheckmarkLarge", "Warning"};
+    p.icons = {"PuzzlePiece", "Star", "GameController", "Keyboard", "DoubleCheckmark", "CircleQuestion", "CheckmarkLarge", "Warning", "DoubleChevronSmallLeft", "Pause", "Play", "DoubleChevronSmallRight"};
     p.discord_version = "2.0.1";
     std::thread t([&] { host_run(m, d / "data", p, [] { std::lock_guard l(mx); logs += "PRET\n"; }); });
     CHECK(has("PRET"));
-    CHECK(has("[ok] info : await ok ok 8") && has("timeout ok") && has("interval ok") && has("[ok] charge : T 1.0"));
+    CHECK(has("[ok] info : await ok ok 12") && has("timeout ok") && has("interval ok") && has("[ok] charge : T 1.0"));
     CHECK(has("[boucle] erreur : bloque") && !find("mort"));
     CHECK(has("[memoire] erreur : InternalError: out of memory") && has("[recursion] erreur : RangeError") && has("[syntaxe] erreur : SyntaxError"));
     { std::lock_guard l(mx); for (auto x : {"[syntaxe] charge", "[memoire] charge", "[recursion] charge", "[boucle] charge", "[api2] charge"}) if (logs.find(x) != std::string::npos) { std::cout << x << std::endl; _Exit(1); } }
@@ -241,6 +280,46 @@ int main()
     host_enable("server-details", false);
     CHECK(has("[server-details] retire") && lines("", ""));
     { std::lock_guard l(mx); CHECK_LOCKED(logs.find("ACCEPTE") == std::string::npos); }
+    // the menu of a member: one mod at a time, and the texts reach the right permission
+    auto menu = [&](auto ok) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (ok(rights)) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    CHECK(has("MENU1 TypeError") && has("MENU2 TypeError") && has("MENU3 TypeError") && has("MENU4 RangeError") && has("MENU5 RangeError") && has("MENU6 RangeError") && has("MENU true"));
+    CHECK(menu([](auto &s) { return s.starts_with("Permissions/Owner: can") && s.find("|Moderation,1Kick Members,2Ban Members,40Time Out Members,13Manage") != s.npos && s.find(",52Bypass Slowmode") != s.npos && std::count(s.begin(), s.end(), ',') == 51; }));
+    host_click(find("vole"));
+    CHECK(has("MENU7 Error"));
+    host_enable("permissions-viewer", false);
+    CHECK(menu([](auto &s) { return s.empty(); }));
+    host_click(find("prend"));
+    CHECK(menu([](auto &s) { return s == "Permissions/Owner: everything/Administrator: everything/Not known/Nothing/R|G,21s,52b|V"; }));
+    host_click(find("rend"));
+    CHECK(menu([](auto &s) { return s.empty(); }));
+    // panels and music: the favourite player first, commands for the right one, nothing left behind
+    auto panel = [&](const std::string &want) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); for (auto &[id, s] : panels) if (s == want) return id; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return 0u; };
+    auto done = [&](const std::string &want) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (orders == want) return orders.clear(), true; } std::this_thread::sleep_for(std::chrono::milliseconds(20)); } return false; };
+    CHECK(has("PAN1 RangeError") && has("PAN2 TypeError") && has("PAN3 RangeError") && has("PAN4 TypeError") && has("PANNEAU true Q t 2") && watched == 1);
+    const uint32_t mine = panel("Q/t/l1:Star/l2:Star"), song = panel("Song/Singer/Previous track:DoubleChevronSmallLeft/Pause:Pause/Next track:DoubleChevronSmallRight");
+    CHECK(mine && song);
+    host_click(song + 1), host_click(song + 2), host_click(song + 3), host_click(song + 4);
+    CHECK(done("Spotify.exe2 Spotify.exe0 Spotify.exe1 "));
+    int before = drawn;
+    host_players({{"Spotify.exe", "Song", "Singer", false, true, true, true}, {"opera", "x", "", true, true, false, false}});
+    CHECK(panel("Song/Singer/Previous track:DoubleChevronSmallLeft/Play:Play/Next track:DoubleChevronSmallRight") == song && drawn == before + 1);
+    host_players({{"opera", "Vid\xc3\xa9o", "", true, true, false, false}});
+    CHECK(panel("Vid\xc3\xa9o//Pause:Pause") == song);
+    host_players({{"opera", "Vid\xc3\xa9o", "", false, true, false, false}});
+    CHECK(panel("Vid\xc3\xa9o//Play:Play") == song);
+    host_click(song + 1);
+    CHECK(done("opera0 "));
+    host_players({});
+    for (int i = 0; i < 50 && drawn; i++) { { std::lock_guard l(mx); if (panels.size() == 1) break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); CHECK(i < 49); }
+    host_players({{"Spotify.exe", "Again", "", true, false, false, false}});
+    CHECK(panel("Again/"));
+    host_click(mine + 2);
+    CHECK(has("PANCLIC 2 true"));
+    host_click(find("pan"));
+    CHECK(has("PAN5 Error"));
+    host_enable("music-controls", false);
+    CHECK(has("[music-controls] retire"));
+    { std::lock_guard l(mx); CHECK_LOCKED(panels.empty() && logs.find("[music-controls] erreur") == std::string::npos); }
     fs::remove_all(m / "ok");
     CHECK(has("[ok] retire") && !find("n=2"));
     for (int i = 0; i < 30; i++) { { std::lock_guard l(mx); if (std::none_of(mods.begin(), mods.end(), [](auto &x) { return x.id == "ok"; })) break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); CHECK(i < 29); }

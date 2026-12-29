@@ -1,0 +1,8 @@
+{
+  "name": "Music Controls",
+  "version": "1.0.1",
+  "author": "SaumonDeLuxe",
+  "description": "What Spotify is playing, above your microphone, with buttons for the previous track, pause and the next track. Works with other players too.",
+  "api": 1,
+  "main": "index.js"
+}

@@ -93,12 +93,23 @@ namespace bp
         uint32_t srv_roles = 0, srv_channels = 0; // same: pointer to the shared table of the roles ; { pointer, count } of 16 byte ids
         uint32_t chan_map = 0, chan_get = 0, chan_type = 0; // channels in the locked state ; (map, &id) -> channel, or null ; its kind
         uint32_t user_map = 0, user_get = 0;      // same for the users Discord knows
+        // Lines of mods above the microphone. Optional too: panel_call is 0 without them.
+        uint32_t panel_call = 0, text_cut = 0;    // adds the row of the account to the card ; (out, text): one line, then "..."
+        uint32_t div_style = 0;                   // (div) -> its style, and where each field is in it: a kind and a number
+        uint32_t st_size = 0, st_least = 0, st_grow = 0, st_shrink = 0, st_basis = 0, st_padding = 0, st_align = 0;
+        // Permissions of a member, in the menu of a right click. Optional too: menu_call is 0 without it.
+        uint32_t menu_call = 0, menu_rows = 0;    // turns what the menu must have into rows: (out: Vec, entries, count, description, host, its table)
+        uint32_t menu_grow = 0, menu_item = 0;    // room for one more row: (Vec) ; how a row looks: (out, label, 0, 0)
+        uint32_t menu_guild = 0, menu_user = 0;   // in the description: { 1, id of the server } and the id of the user
+        uint32_t srv_people = 0;                  // in an entry of the table of the servers: { pointer, count } of the members Discord has loaded
+        uint32_t person_size = 0, person_id = 0, person_roles = 0;          // a member: its id, and { pointer, count } of the ids of its roles
+        uint32_t role_size = 0, role_name = 0, role_perms = 0, role_pos = 0; // a role, in the table of the roles. The id comes first
         std::vector<std::string> icons;
     };
 
     constexpr uint32_t kMaxSections = 16, kMaxPages = 32, kMaxPageCount = 64;
     // numbers of Discord's text styles, checked by the locator
-    constexpr uint16_t kTextHeading = 7, kTextSmall = 15, kTextBody = 18, kTextTitle = 20;
+    constexpr uint16_t kTextHeading = 7, kTextSmall = 15, kTextSmallBold = 17, kTextBody = 18, kTextTitle = 20;
 
     class Locator
     {
@@ -160,6 +171,16 @@ namespace bp
                 o = p;
             else
                 std::swap(err_, details_err_);
+            p = o;
+            if (panel(p))
+                o = p;
+            else
+                std::swap(err_, panel_err_);
+            p = o;
+            if (menu(p))
+                o = p;
+            else
+                std::swap(err_, menu_err_);
             return true;
         }
         const std::string &error() const { return err_; }
@@ -177,6 +198,8 @@ namespace bp
         const std::string &reading_error() const { return reading_err_; }
         const std::string &top_error() const { return top_err_; }
         const std::string &details_error() const { return details_err_; }
+        const std::string &panel_error() const { return panel_err_; }
+        const std::string &menu_error() const { return menu_err_; }
 
     private:
         struct Section
@@ -188,7 +211,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_;
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_, panel_err_, menu_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -629,7 +652,7 @@ namespace bp
             for (uint32_t t = r->rva; t + 24 * 0x28 <= r->rva + r->rsize && !styles; t += 8)
                 styles = get<uint64_t>(t + 8) == 17 && style(t, 0) == "heading-xs/medium" && style(t, kTextHeading) == "heading-lg/semibold" &&
                          style(t, kTextTitle) == "body-md/semibold" && style(t, kTextBody) == "body-md/normal" &&
-                         style(t, kTextSmall) == "body-sm/normal";
+                         style(t, kTextSmall) == "body-sm/normal" && style(t, kTextSmallBold) == "body-sm/semibold";
             if (!styles)
                 return fail("settings text: unknown styles");
 
@@ -1267,8 +1290,9 @@ namespace bp
                 return r;
             };
             const uint32_t display = field("display"), direction = field("flex_direction"), size = field("size"), least = field("min_size"),
-                           shrink = field("flex_shrink"), padding = field("padding");
-            for (uint32_t f : {display, direction, size, least, shrink, padding})
+                           shrink = field("flex_shrink"), padding = field("padding"), grow = field("flex_grow"), basis = field("flex_basis"),
+                           align = field("align_items");
+            for (uint32_t f : {display, direction, size, least, shrink, padding, grow, basis, align})
                 if (!f || f > 0x400)
                     return fail("top buttons: unknown style field");
             // the styles we already use must agree with these names
@@ -1307,7 +1331,177 @@ namespace bp
                                "66 0F 7E F1 48 C1 E1 20 48 89 88 " + hex(padding) + "48 89 88 " + hex(padding + 16) + "41 B8 88 00 00 00", 37);
             if (!o.div_full || !o.div_min || !o.div_fixed || !o.div_center || !o.div_pad)
                 return fail("top buttons: unknown styles");
+            // panel() writes these fields itself. Discord's own functions tell how: "centered" is 4, "the room that is left" is
+            // 1, 1 and a basis of kind 2, "no minimum width" is 0, "all the width" is 1 of kind 2, and paddings are pixels, kind 0
+            if (setter(frame + "C6 80 " + hex(align) + "04 " + copy, 29) && setter(frame + "48 C7 80 " + hex(least) + "00 00 00 00 " + copy, 29) &&
+                !scan(("48 BF 01 00 00 00 00 00 80 3F 48 89 B8 " + hex(grow) + "48 8B 4D F0 E8 ?? ?? ?? ?? 90 48 89 B8 " + hex(shrink) +
+                       "48 8B 4D F0 E8 ?? ?? ?? ?? 90 48 C7 80 " + hex(basis) + "02 00 00 00").c_str()).empty())
+                o.div_style = style, o.st_size = size, o.st_least = least, o.st_grow = grow, o.st_shrink = shrink, o.st_basis = basis,
+                o.st_padding = padding, o.st_align = align;
             o.rail_call = c;
+            return true;
+        }
+        // The card at the bottom left is a column: a call in progress, then the row with the microphone, added last. Our lines go
+        // just before that row.
+        bool panel(Offsets &o)
+        {
+            if (!o.row_append || !o.div_style)
+                return fail("panels: need the row of the microphone and the styles");
+            // the function that builds that row gives it right away to the one that builds the card, as its third argument
+            const uint32_t row = function(o.row_append);
+            std::vector<uint32_t> cards;
+            for (uint32_t x = row - 0x100000; x < row + 0x100000; x++)
+                if (called(x) == row)
+                    for (uint32_t k : scan("90 C6 85 ?? ?? ?? ?? 00 48 8D 95 ?? ?? ?? ?? 48 89 F9 49 89 C0 E8", x + 5, x + 5 + 26))
+                        cards.push_back(called(k + 21));
+            if (cards.size() != 1 || !cards[0] || function(cards[0]) != cards[0])
+                return fail("panels: card: " + count(cards));
+            // which adds it at the very end, with the function that adds the microphone to the row
+            const uint32_t card = cards[0];
+            const auto add = scan("48 89 C1 48 89 F2 E8 ?? ?? ?? ?? 90 48 81 C4 ?? ?? 00 00", card, card + 0x600);
+            if (add.size() != 1 || function(add[0]) != card || called(add[0] + 6) != o.row_child ||
+                scan("4C 89 C6 48 89 95 ?? ?? ?? ?? 48 89 CF", card, card + 0x40).size() != 1)
+                return fail("panels: row: " + count(add));
+            bool names[2] = {};
+            for (uint32_t k : scan("48 8D 15 ?? ?? ?? ??", card, add[0]))
+                names[0] |= named(k, "user-panels"), names[1] |= named(k, "USER_ACCOUNT_REGION_A11Y_LABEL");
+            if (!names[0] || !names[1])
+                return fail("panels: not the card of the account");
+
+            // a text on one line, cut with "...": nothing out of its box, no new line, and these three dots
+            const auto cut = scan("56 57 53 48 81 EC 70 06 00 00 48 89 CE 66 C7 82 80 02 00 00 02 02 48 8D BC 24 ?? ?? 00 00 41 B8 28 03 00 00 48 89 F9 E8 ?? ?? ?? ?? "
+                                  "48 8D 5C 24 ?? 48 89 D9 48 89 FA E8 ?? ?? ?? ?? 48 89 F1 48 89 DA E8");
+            if (cut.size() != 1)
+                return fail("panels: texts: " + count(cut));
+            const uint32_t line = rel(cut[0] + 55, 1, 5), dots = rel(cut[0] + 66, 1, 5);
+            const auto d = scan("48 C7 42 20 00 00 00 00 0F 10 05 ?? ?? ?? ?? 0F 11 42 28 48 8B 05", dots, dots + 0x80);
+            if (scan("C6 80 ?? 00 00 00 01 41 B8 28 03 00 00", line, line + 0x40).size() != 1 || d.size() != 1)
+                return fail("panels: unexpected text");
+            const uint32_t s = rel(d[0] + 8, 3, 7);
+            if (get<uint8_t>(s) != 0x18 || str(get<uint64_t>(s + 8), get<uint64_t>(s + 16)) != "\xe2\x80\xa6")
+                return fail("panels: unexpected end of a text");
+            o.text_cut = cut[0];
+            o.panel_call = add[0] + 6;
+            return true;
+        }
+        // The menu of a right click on a member. Discord first writes down what it must have, with the ids of the server and of the
+        // user, then turns that into rows: ours are added there. The permissions are computed like Discord does, from the table of
+        // the roles: the code that does it says where everything is.
+        bool menu(Offsets &o)
+        {
+            if (!o.srv_roles || !o.act_lock || !o.act_client)
+                return fail("member menu: need the server details and the account");
+            // describe(description, user, guild kind, guild, ...), then rows(out, entries, count, description, host, table)
+            const auto w = scan("E8 ?? ?? ?? ?? 49 8B 97 D8 01 00 00 4D 8B 87 E0 01 00 00 48 8B 85 ?? ?? ?? ?? 48 89 44 24 28 48 89 5C 24 20 48 8D 8D ?? ?? ?? ?? 4D 89 F9 E8");
+            if (w.size() != 1)
+                return fail("member menu: " + count(w));
+            const uint32_t whole = function(w[0]), describe = called(w[0]), call = w[0] + 46, rows = called(call);
+            if (!describe || !rows || function(describe) != describe || function(rows) != rows)
+                return fail("member menu: unexpected calls");
+            // the host gives the account, which has its client where we know it
+            const auto c = scan("48 8B 43 20 48 89 CF FF 15 ?? ?? ?? ?? 48 89 C1 E8 ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? 48 8D 95", whole, w[0]);
+            if (c.size() != 1 || !location(rel(c[0] + 21, 3, 7)).ends_with("user_menu\\builders.rs") ||
+                get<uint32_t>(called(c[0] + 16)) != (0x00418d48 | o.act_client << 24) || get<uint8_t>(called(c[0] + 16) + 4) != 0xc3)
+                return fail("member menu: account: " + count(c));
+            // the description starts with the server; the user comes later. It is built on the stack, then copied
+            const auto d = scan("4C 8B 85 ?? ?? ?? ?? 41 F6 C0 01 48 8B 95 ?? ?? ?? ?? 4C 8B 8D ?? ?? ?? ?? 4C 0F 45 CA 31 C0 48 89 85 ?? ?? ?? ?? 48 89 85 ?? ?? ?? ?? 48 8B 8D ?? ?? ?? ?? "
+                                "48 89 8D ?? ?? 00 00 4C 89 45 ?? 48 89 55 ??", describe, describe + 0x1000);
+            if (d.size() != 1 || get<uint8_t>(d[0] + 66) != get<uint8_t>(d[0] + 62) + 8)
+                return fail("member menu: description: " + count(d));
+            const uint32_t start = get<uint8_t>(d[0] + 62), user = get<uint32_t>(d[0] + 55) - start;
+            char sig[96];
+            snprintf(sig, sizeof sig, "48 8D 55 %02X 41 B8 D0 01 00 00 E8", start);
+            const auto copy = scan(sig, describe, describe + 0x4600);
+            auto saved = [&](const char *store, uint32_t from) // an argument, saved at the start of the function
+            {
+                snprintf(sig, sizeof sig, "%s %02X %02X 00 00", store, get<uint8_t>(from), get<uint8_t>(from + 1));
+                return scan(sig, describe, describe + 0x80).size() == 1;
+            };
+            if (copy.empty() || !saved("4C 89 8D", d[0] + 14) || !saved("48 89 95", d[0] + 48))
+                return fail("member menu: unexpected description");
+            int names = 0;
+            for (uint32_t k : scan("4C 8D 3D ?? ?? ?? ??", describe, describe + 0x400))
+                names += named(k, "guild channel user menu");
+            snprintf(sig, sizeof sig, "4C 8B 87 %02X %02X 00 00 48 8B 40 60 48 C7 44 24 20 0F 00 00 00 4C 8D 0D", user & 0xff, user >> 8);
+            const auto open = scan(sig, rows, rows + 0x100); // opens the private messages with that user
+            if (names != 1 || open.size() != 1 || !named(open[0] + 20, "dm_context_menu"))
+                return fail("member menu: unexpected names");
+            // 4 is a line between two rows. A row takes 0x220 bytes; here is how one is added
+            const auto g = scan("48 C7 85 ?? ?? ?? ?? 04 00 00 00 4C 8B BD ?? ?? ?? ?? 4C 3B BD ?? ?? ?? ?? 75 09 4C 89 E1 E8 ?? ?? ?? ?? 90 49 69 CF 20 02 00 00", rows, rows + 0x220);
+            const auto l = scan("48 89 C8 B1 FF 88 88 A8 00 00 00 0F 10 02 0F 11 80 90 00 00 00 48 8B 52 10 48 89 90 A0 00 00 00");
+            if (g.size() != 1 || l.size() != 1)
+                return fail("member menu: rows: " + count(g) + ", " + count(l));
+            // a row that opens another menu: { 0, Rc<dyn Fn() -> Vec of rows>, its table, 2, 0, 0, the look }
+            int opens = 0, clicks = 0;
+            for (uint32_t k : scan("45 31 C0 E8 ?? ?? ?? ?? 90 48 8B 8D ?? ?? 00 00 E8 ?? ?? ?? ?? 90 48 89 C7 48 8D 4E 30 48 8D 55 ?? 41 B8 F0 01 00 00 E8 ?? ?? ?? ?? "
+                                   "48 C7 06 00 00 00 00 48 89 7E 08 48 8D 05 ?? ?? ?? ?? 48 89 46 10 48 C7 46 18 02 00 00 00"))
+            {
+                const uint32_t t = rel(k + 55, 3, 7), box = called(k + 16), run = (uint32_t)(get<uint64_t>(t + 40) - base_);
+                if (called(k + 3) != l[0] || get<uint64_t>(t + 8) != 0x18 || get<uint64_t>(t + 16) != 8 || get<uint8_t>(run) != 0xe9)
+                    continue;
+                // that one gives a copy of a Vec of rows; its Rc starts with two counts of 1
+                opens += scan("49 89 CE 48 8B 5A 08 48 8B 7A 10 48 C7 44 24 20 20 02 00 00", rel(run, 1, 5), rel(run, 1, 5) + 0x60).size() == 1 &&
+                         scan("B8 01 00 00 00 48 89 45 D0 48 89 45 D8 0F 10 01 0F 11 45 E0", box, box + 0x40).size() == 1;
+            }
+            // a row to click: { 2, 0, Rc<dyn Fn>, its table, the look }
+            for (uint32_t x = rows; x < rows + 0x212; x++)
+                if (const uint32_t f = called(x); f && function(f) == f)
+                    for (uint32_t y = f; y < f + 0x2d00 && function(y) == f; y++)
+                        if (const uint32_t r = called(y); r && function(r) == r)
+                            clicks += scan("48 8D 4E 20 48 8D 55 ?? 41 B8 F0 01 00 00 E8 ?? ?? ?? ?? 48 C7 46 08 00 00 00 00 48 89 7E 10 48 8D 05 ?? ?? ?? ?? 48 89 46 18 48 C7 06 02 00 00 00", r, r + 0x80).size() == 1;
+            if (!opens || clicks < 5)
+                return fail("member menu: unexpected rows: " + std::to_string(opens) + ", " + std::to_string(clicks));
+
+            // code that checks what a member may do: finds it among those of the server, then gives the owner, the roles of the server
+            // and those of the member to the function that computes it. The entry of the server is read backwards from its end
+            const auto m = scan("49 8D 8C 24 ?? ?? FF FF 4C 8D 6D ?? 4C 89 EA E8 ?? ?? ?? ?? 48 83 F8 01");
+            if (m.size() != 1)
+                return fail("member menu: members: " + count(m));
+            const auto e = scan("49 8B 84 24 ?? ?? ?? FF 48 39 C2 0F 83 ?? ?? ?? ?? 49 8B 9C 24 ?? ?? ?? FF 4C 69 F2 ?? ?? 00 00 49 8B 84 24 ?? ?? ?? FF 49 8B 8C 24 ?? ?? ?? FF "
+                                "48 83 C1 10 F3 42 0F 6F 44 33 ??", m[0], m[0] + 0x80);
+            const auto h = scan("48 8D 4D D0 E8", m[0], m[0] + 0xa0);
+            if (e.size() != 1 || h.size() != 1 || get<uint32_t>(e[0] + 36) != o.srv_owner - o.read_entry || get<uint32_t>(e[0] + 44) != o.srv_roles - o.read_entry)
+                return fail("member menu: unexpected members: " + count(e));
+            const uint32_t people = get<uint32_t>(e[0] + 21) + o.read_entry, size = get<uint32_t>(e[0] + 28), find = called(m[0] + 15), may = called(h[0] + 4);
+            const auto id = scan("48 8B 0A 31 C0 48 3B 8F ?? ?? 00 00 0F 94 C0", find, find + 0x40);
+            if (get<uint32_t>(e[0] + 4) + o.read_entry != people + 8 || get<uint32_t>(m[0] + 4) + o.read_entry != people - 8 || id.size() != 1 || size > 0x400 || get<uint32_t>(id[0] + 8) >= size)
+                return fail("member menu: unexpected list of members");
+            // everything for an administrator (8), else what the roles add up to
+            const auto p = scan("4C 69 E9 ?? ?? 00 00 4B 8D 14 2F", may, may + 0x120), r = scan("4D 01 EF 4D 8B 77 ??", may, may + 0x140), s = scan("4D 01 F5 49 89 DE 4D 0B 75 ??", may, may + 0x240);
+            if (p.size() != 1 || r.size() != 1 || s.size() != 1 || get<uint8_t>(r[0] + 6) != get<uint8_t>(s[0] + 9) ||
+                scan("41 F6 C6 08 48 B8 FF FF FF FF FF 7F 3F 00 49 0F 44 C6", may, may + 0x297).size() != 1)
+                return fail("member menu: unexpected permissions");
+            const uint32_t role = get<uint32_t>(p[0] + 3), perms = role + get<int8_t>(r[0] + 6);
+
+            // a role saved to disk: the names of the fields, which come right after the id. The permissions are where we just saw them
+            uint32_t save = 0, name = 0, pos = 0, bits = 0;
+            for (uint32_t k : scan("4C 8D 4E ?? 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 20 41 B8 0D 00 00 00 E8"))
+                if (named(k + 4, "unicode_emoji"))
+                    if (const uint32_t f = function(k); f && !scan("4C 8D 8E ?? ?? 00 00 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 20 41 B8 05 00 00 00 E8", f, k).empty())
+                        save = save && save != f ? ~0u : f;
+            if (!save || save == ~0u)
+                return fail("member menu: saved role");
+            for (uint32_t k : scan("4C 8D 4E ?? 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 20 41 B8 ?? 00 00 00 E8", save, save + 0x340))
+            {
+                const uint32_t n = get<uint8_t>(k + 18), f = called(k + 22);
+                if (n == 11 && named(k + 4, "permissions"))
+                    bits = get<uint8_t>(k + 3) + 8;
+                // { pointer, length }: the text starts 0x10 bytes after the pointer
+                if (n == 4 && named(k + 4, "name") && scan("48 8B 1F 48 8B 7F 08", f, f + 0x80).size() == 1 && scan("48 83 C3 10", f, f + 0x90).size() == 1)
+                    name = get<uint8_t>(k + 3) + 8;
+            }
+            for (uint32_t k : scan("48 8D 96 ?? ?? 00 00 48 8D 4C 24 20 E8", save, save + 0x340))
+                if (const uint32_t f = called(k + 12); f && get<uint8_t>(f) == 0x80 && named(f + 12, "position") && get<uint8_t>(f + 25) == 0xe9)
+                    if (scan("8B 3F 48 8B 0E", rel(f + 25, 1, 5), rel(f + 25, 1, 5) + 0x80).size() == 1) // 32 bits
+                        pos = get<uint32_t>(k + 3) + 8;
+            if (!name || !pos || bits != perms || pos + 4 > role)
+                return fail("member menu: names of the fields of a role");
+
+            o.menu_rows = rows, o.menu_grow = called(g[0] + 30), o.menu_item = l[0];
+            o.menu_guild = 0, o.menu_user = user;
+            o.srv_people = people, o.person_size = size, o.person_id = get<uint32_t>(id[0] + 8), o.person_roles = get<uint8_t>(e[0] + 58);
+            o.role_size = role, o.role_name = name, o.role_perms = perms, o.role_pos = pos;
+            o.menu_call = call;
             return true;
         }
         // Text in the tooltip of a server. Discord fills it with a closure that returns an element, or nothing. We put our own
@@ -1488,11 +1682,14 @@ namespace bp
                                     X(read_now) X(read_collect) X(read_notify) X(read_send) X(read_free) X(read_map) X(read_entry) \
                                     X(rail_call) X(div_full) X(div_min) X(div_fixed) X(div_center) X(div_pad) \
                                     X(tip_lea) X(tip_table) X(tip_client) X(tip_server) X(srv_owner) X(srv_boosts) X(srv_locale) X(srv_members) X(srv_joined) \
-                                    X(srv_roles) X(srv_channels) X(chan_map) X(chan_get) X(chan_type) X(user_map) X(user_get)
+                                    X(srv_roles) X(srv_channels) X(chan_map) X(chan_get) X(chan_type) X(user_map) X(user_get) \
+                                    X(panel_call) X(text_cut) X(div_style) X(st_size) X(st_least) X(st_grow) X(st_shrink) X(st_basis) X(st_padding) X(st_align) \
+                                    X(menu_call) X(menu_rows) X(menu_grow) X(menu_item) X(menu_guild) X(menu_user) X(srv_people) X(person_size) X(person_id) X(person_roles) \
+                                    X(role_size) X(role_name) X(role_perms) X(role_pos)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 12\n";
+        std::string s = "betterphoenix 14\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -1505,7 +1702,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 12\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 14\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

@@ -8,6 +8,9 @@
 // Above the server list: the whole list is drawn by one function that returns a div. hook_rail puts it in another one, with
 // our buttons first. The list itself is not touched: it only gets less height.
 //
+// Above the microphone: the card at the bottom left is a column that ends with that row. hook_panel adds a component to it
+// just before, the same way.
+//
 // As in ui.cpp, what Discord may point to is never modified nor freed once published.
 #include "account.hpp"
 #include "element.hpp"
@@ -21,7 +24,7 @@ bp::Offsets g_o;
 uint32_t g_rail; // draws the server list
 uint64_t g_base;
 bp::Cave *g_cave;
-bool g_activity, g_buttons, g_top, g_servers;
+bool g_activity, g_buttons, g_top, g_servers, g_panel;
 std::atomic<void (*)(uint32_t)> g_sink;
 
 struct Item
@@ -32,7 +35,8 @@ struct Item
     bool danger, top;
 };
 std::vector<Item> g_items; // mod thread
-uint32_t g_serial;
+uint32_t g_serial, g_last;
+std::vector<std::pair<uint32_t, Panel>> g_panels; // same, by id
 
 struct Handler // Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>, see page.cpp
 {
@@ -55,6 +59,20 @@ struct Row // Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>
     Shown items[kMaxAccountButtons];
 };
 std::atomic<const Row *> g_row, g_top_row;
+struct Stack // same, for the panels
+{
+    int64_t strong, weak;
+    const Stack *self;
+    SharedString key;
+    size_t count;
+    struct
+    {
+        SharedString title, text;
+        size_t count;
+        Shown buttons[kMaxPanelButtons];
+    } panels[kMaxPanels];
+};
+std::atomic<const Stack *> g_stack;
 
 template <class F> F fn(uint32_t rva) { return (F)(g_base + rva); }
 
@@ -92,6 +110,27 @@ void publish(bool top)
             r->items[r->count++] = {leak("bp-account-" + version + "-" + std::to_string(i.id)), leak(i.label), i.icon, i.danger,
                                 new Handler{1ll << 40, 1ll << 40, i.id}};
     (top ? g_top_row : g_row).store(r, std::memory_order_release);
+}
+
+void publish_panels()
+{
+    auto *s = (Stack *)calloc(1, sizeof(Stack));
+    if (!s)
+        return;
+    const std::string version = std::to_string(++g_serial);
+    s->strong = s->weak = 1ll << 40, s->self = s;
+    s->key = leak("bp-panel-" + version);
+    for (auto &[id, panel] : g_panels)
+    {
+        auto &p = s->panels[s->count++];
+        p.title = leak(panel.title), p.text = leak(panel.text);
+        for (const PanelButton &b : panel.buttons)
+        {
+            const uint32_t button = id + 1 + (uint32_t)p.count;
+            p.buttons[p.count++] = {leak("bp-panel-" + version + "-" + std::to_string(button)), leak(b.label), b.icon, b.danger, new Handler{1ll << 40, 1ll << 40, button}};
+        }
+    }
+    g_stack.store(s, std::memory_order_release);
 }
 
 // ---- called by Discord
@@ -136,16 +175,17 @@ struct alignas(16) Component
 {
     uint8_t bytes[0x168 + 0x18]; // 0x168: checked by the locator
 };
+void *add_component(void *parent, const SharedString &key, const void *data, void *const *table)
+{
+    Component c;
+    void *fallback = fn<void *(*)()>(g_o.node_new)();
+    fn<void *(*)(Component *, const char *, size_t, const void *, const void *, void *)>(g_o.node_component)(&c, key.text, key.len, data, table, fallback);
+    return fn<void *(*)(void *, Component *)>(g_o.node_push)(parent, &c);
+}
 void *hook_append(void *row, void *microphone)
 {
     if (const Row *r = g_row.load(std::memory_order_acquire); r && r->count && row)
-    {
-        Component c;
-        void *fallback = fn<void *(*)()>(g_o.node_new)();
-        fn<void *(*)(Component *, const char *, size_t, const void *, const void *, void *)>(g_o.node_component)(
-            &c, r->key.text, r->key.len, r, g_draw_table, fallback);
-        row = fn<void *(*)(void *, Component *)>(g_o.node_push)(row, &c);
-    }
+        row = add_component(row, r->key, r, g_draw_table);
     return fn<void *(*)(void *, void *)>(g_o.row_child)(row, microphone);
 }
 
@@ -172,7 +212,56 @@ struct Box
         fn<AnyFn>(g_o.page_any)(&e, d);
         return fn<PushFn>(g_o.div_push)(&div, &e), *this;
     }
+    // a field of its style: 0 for pixels, 2 for a part of the parent, and 1 for a number alone
+    Box &set(uint32_t field, uint32_t kind, float value)
+    {
+        uint8_t *at = fn<uint8_t *(*)(Div *)>(g_o.div_style)(&div) + field;
+        memcpy(at, &kind, 4), memcpy(at + 4, &value, 4);
+        return *this;
+    }
+    // one line, cut with "..." when it is too long
+    Box &text(uint16_t style, SharedString s)
+    {
+        Text whole, cut;
+        Div t;
+        fn<TextFn>(g_o.page_text)(&whole, style, &s, (const void *)(g_base + g_o.page_loc));
+        fn<void *(*)(Text *, Text *)>(g_o.text_cut)(&cut, &whole);
+        fn<ChildFn>(g_o.page_child)(&t, &div, &cut);
+        return div = t, *this;
+    }
 };
+void *draw_panels(void *out, const Stack *const *self, void *, void *)
+{
+    const Stack *s = *self;
+    Box all;
+    all.style(g_o.page_flex).style(g_o.page_col).set(g_o.st_size, 2, 1);
+    for (size_t i = 0; i < s->count; i++)
+    {
+        const auto &p = s->panels[i];
+        Box line, words;
+        words.style(g_o.page_flex).style(g_o.page_col).set(g_o.st_grow, 1, 1).set(g_o.st_shrink, 1, 1).set(g_o.st_basis, 2, 0).set(g_o.st_least, 0, 0);
+        words.text(bp::kTextSmallBold, p.title);
+        if (p.text.len)
+            words.text(bp::kTextSmall, p.text);
+        line.style(g_o.page_flex).style(g_o.page_gap, 4).set(g_o.st_size, 2, 1);
+        *(fn<uint8_t *(*)(Div *)>(g_o.div_style)(&line.div) + g_o.st_align) = 4; // centered
+        constexpr float kPadding[] = {8, 8, 0, 12}; // top, right, bottom, left
+        for (int k = 0; k < 4; k++)
+            line.set(g_o.st_padding + k * 8, 0, kPadding[k]);
+        line.child(&words.div);
+        for (size_t k = 0; k < p.count; k++)
+            add_button(&line.div, p.buttons[k], 1); // 32 pixels, like the microphone
+        all.child(&line.div);
+    }
+    return fn<AnyFn>(g_o.page_any)(out, &all.div);
+}
+void *const g_panel_table[6] = {(void *)&dropped, (void *)8, (void *)8, (void *)&draw_panels, (void *)&draw_panels, (void *)&draw_panels};
+void *hook_panel(void *card, void *row)
+{
+    if (const Stack *s = g_stack.load(std::memory_order_acquire); s && s->count && card)
+        card = add_component(card, s->key, s, g_panel_table);
+    return fn<void *(*)(void *, void *)>(g_o.row_child)(card, row);
+}
 using RailFn = void *(*)(Div *out, void *, void *, void *);
 void *hook_rail(Div *out, void *view, void *model, void *context)
 {
@@ -210,6 +299,7 @@ void account_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
         g_rail = o.rail_call + 5 + (uint32_t)to;
     }
     g_servers = g_activity && o.read_send && o.read_map;
+    g_panel = g_buttons && o.panel_call && o.div_style && o.text_cut;
 }
 
 bool activity_known() { return g_activity; }
@@ -297,11 +387,10 @@ bool account_has_buttons() { return g_buttons; }
 bool top_has_buttons() { return g_top; }
 uint32_t account_add(const std::string &label, uint16_t icon, bool danger, bool top)
 {
-    static uint32_t last;
     const auto used = std::count_if(g_items.begin(), g_items.end(), [&](const Item &i) { return i.top == top; });
     if (!(top ? g_top : g_buttons) || (size_t)used >= (top ? kMaxTopButtons : kMaxAccountButtons))
         return 0;
-    g_items.push_back({0x80000000u | (++last & 0x7fffffff), label, icon, danger, top});
+    g_items.push_back({0x80000000u | (++g_last & 0x7fffffff), label, icon, danger, top});
     publish(top);
     return g_items.back().id;
 }
@@ -325,3 +414,22 @@ void account_remove(uint32_t button)
 void account_on_click(void (*sink)(uint32_t)) { g_sink = sink; }
 uint64_t account_hook() { return g_buttons ? (uint64_t)&hook_append : 0; }
 uint64_t top_hook() { return g_top ? (uint64_t)&hook_rail : 0; }
+
+bool panels_known() { return g_panel; }
+uint32_t panel_set(uint32_t id, const Panel *panel)
+{
+    auto it = std::find_if(g_panels.begin(), g_panels.end(), [&](auto &x) { return x.first == id; });
+    if (!g_panel || (id ? it == g_panels.end() : !panel || g_panels.size() >= kMaxPanels) || (panel && panel->buttons.size() > kMaxPanelButtons))
+        return 0;
+    if (!panel)
+        g_panels.erase(it);
+    else if (id)
+        it->second = *panel;
+    else // its buttons have the next numbers
+    {
+        id = 0x80000000u | (++g_last & 0x7fffffff), g_last += kMaxPanelButtons;
+        g_panels.emplace_back(id, *panel);
+    }
+    return publish_panels(), id;
+}
+uint64_t panel_hook() { return g_panel ? (uint64_t)&hook_panel : 0; }

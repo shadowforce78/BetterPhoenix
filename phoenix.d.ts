@@ -32,7 +32,58 @@ interface AccountButton {
  * channels: without categories and threads. roles: without @everyone. boosts. language: only when the server chose one other
  * than Discord's default, English.
  */
+/** Discord's own names for the permissions of a server. */
+type Permission =
+    | "CREATE_INSTANT_INVITE" | "KICK_MEMBERS" | "BAN_MEMBERS" | "MANAGE_CHANNELS" | "MANAGE_GUILD" | "ADD_REACTIONS"
+    | "VIEW_AUDIT_LOG" | "PRIORITY_SPEAKER" | "STREAM" | "VIEW_CHANNEL" | "SEND_MESSAGES" | "SEND_TTS_MESSAGES"
+    | "MANAGE_MESSAGES" | "EMBED_LINKS" | "ATTACH_FILES" | "READ_MESSAGE_HISTORY" | "MENTION_EVERYONE" | "USE_EXTERNAL_EMOJIS"
+    | "VIEW_GUILD_INSIGHTS" | "CONNECT" | "SPEAK" | "MUTE_MEMBERS" | "DEAFEN_MEMBERS" | "MOVE_MEMBERS" | "USE_VAD"
+    | "CHANGE_NICKNAME" | "MANAGE_NICKNAMES" | "MANAGE_ROLES" | "MANAGE_WEBHOOKS" | "MANAGE_GUILD_EXPRESSIONS"
+    | "USE_APPLICATION_COMMANDS" | "REQUEST_TO_SPEAK" | "MANAGE_EVENTS" | "MANAGE_THREADS" | "CREATE_PUBLIC_THREADS"
+    | "CREATE_PRIVATE_THREADS" | "USE_EXTERNAL_STICKERS" | "SEND_MESSAGES_IN_THREADS" | "USE_EMBEDDED_ACTIVITIES"
+    | "MODERATE_MEMBERS" | "VIEW_CREATOR_MONETIZATION_ANALYTICS" | "USE_SOUNDBOARD" | "CREATE_GUILD_EXPRESSIONS" | "CREATE_EVENTS"
+    | "USE_EXTERNAL_SOUNDS" | "SEND_VOICE_MESSAGES" | "SET_VOICE_CHANNEL_STATUS" | "SEND_POLLS" | "USE_EXTERNAL_APPS"
+    | "PIN_MESSAGES" | "BYPASS_SLOWMODE";
 type ServerDetail = "owner" | "created" | "joined" | "members" | "channels" | "roles" | "boosts" | "language";
+
+interface PanelOptions {
+    /** First line, in bold. Cut when it is too long. */
+    title?: string;
+    /** Second line. Nothing is drawn when it is empty. */
+    text?: string;
+    /** 5 at most, on the right. */
+    buttons?: {
+        /** Read aloud by screen readers. 100 bytes at most (UTF-8). */
+        label: string;
+        /** Defaults to "PuzzlePiece". */
+        icon?: string;
+        danger?: boolean;
+        onClick: (panel: Panel) => void;
+    }[];
+}
+
+interface Panel {
+    readonly title: string;
+    readonly text: string;
+    readonly buttons: readonly Required<NonNullable<PanelOptions["buttons"]>[number]>[];
+    /** Changes what is given and keeps the rest. */
+    update(changes: PanelOptions): void;
+    /** Removes the panel. It cannot be used afterwards. */
+    remove(): void;
+}
+
+/** Something that plays music or a video on this computer, as Windows describes it. */
+interface Player {
+    /** Windows' name for the program, for example "Spotify.exe". */
+    readonly app: string;
+    readonly title: string;
+    /** For a video, usually the name of the channel. Can be empty. */
+    readonly artist: string;
+    readonly playing: boolean;
+    readonly canToggle: boolean;
+    readonly canNext: boolean;
+    readonly canPrevious: boolean;
+}
 
 declare const phoenix: {
     /** Version of this API. Matches "api" in mod.json. */
@@ -71,6 +122,13 @@ declare const phoenix: {
             danger?: boolean;
             onClick: (button: AccountButton) => void;
         }): AccountButton;
+        /** Whether addPanel works with this version of Discord. */
+        readonly hasPanels: boolean;
+        /**
+         * Adds a line of text with buttons above the microphone, as wide as the card it is in. 3 in total, shared by all mods.
+         * Throws when not available.
+         */
+        addPanel(options: PanelOptions): Panel;
         /** Every Discord icon that can be used by name. Depends on the Discord version. */
         readonly icons: readonly string[];
     };
@@ -110,6 +168,40 @@ declare const phoenix: {
          * At most 10 lines. Throws when not available.
          */
         setDetails(lines: { show: ServerDetail; text?: string }[]): void;
+        /** Whether setPermissionsMenu works with this version of Discord. */
+        readonly hasPermissionsMenu: boolean;
+        /**
+         * Adds the permissions of a member to the menu of a right click on them: what they may do on the server, one menu per
+         * group, and the same for each of their roles. Channels can change these, and that is not shown. BetterPhoenix reads the
+         * roles itself: the mod gives the texts and does not see who was clicked. Null removes it.
+         * Each text is 60 bytes at most. Throws when not available, or when another mod already has it.
+         */
+        setPermissionsMenu(menu: {
+            /** The groups, in order. A permission that is in no group is never shown. ADMINISTRATOR has its own text. */
+            groups: { label: string; permissions: { [name in Permission]?: string } }[];
+            label?: string;
+            /** Instead of the groups, for those who can do everything. */
+            owner?: string;
+            administrator?: string;
+            /** When Discord has not loaded that member. */
+            unknown?: string;
+            /** When nothing is allowed. */
+            none?: string;
+            /** Opens the list of the roles. */
+            roles?: string;
+        } | null): void;
+    };
+    /** Music and videos that play on this computer, in any program that tells Windows about them: Spotify, browsers... */
+    readonly media: {
+        readonly available: boolean;
+        /** Empty until Windows has answered for the first time: use onChange too. */
+        readonly players: Player[];
+        /** Called each time something changes: another track, pause... Returns a function that stops it. */
+        onChange(handler: (players: Player[]) => void): () => void;
+        /** Pauses, or plays again. Like the two others, does nothing when the player is gone or does not allow it. */
+        toggle(player: Player): void;
+        next(player: Player): void;
+        previous(player: Player): void;
     };
     /** "X is typing...", as the others see it. */
     readonly typing: {

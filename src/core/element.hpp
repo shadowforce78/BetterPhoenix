@@ -49,6 +49,9 @@ using TextFn = void *(*)(Text *out, uint16_t style, SharedString *text, const vo
 using ChildFn = void *(*)(Div *out, Div *in, Text *child);
 using AnyFn = void *(*)(void *out, Div *in);
 
+// Discord keeps a pointer to a text for as long as it wants: each one is kept forever, once. Interface thread only.
+SharedString keep_text(const std::string &text); // in details.cpp
+
 // A Rust str must be valid UTF-8, and names come from mods: drop anything else, control characters included.
 inline std::string clean_text(const std::string &s)
 {

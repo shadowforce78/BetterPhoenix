@@ -1,6 +1,7 @@
 // Petite DLL de test : expose ui.cpp et patch.hpp a l'emulateur.
 #include "../src/core/account.hpp"
 #include "../src/core/details.hpp"
+#include "../src/core/member.hpp"
 #include "../src/core/page.hpp"
 #include "../src/core/theme.hpp"
 #include "../src/core/ui.hpp"
@@ -31,8 +32,10 @@ X int t_setup(const uint32_t *v, uint64_t base, bp::Cave *cave, uint8_t *stubs, 
     account_on_click([](uint32_t b) { g_clicked = b; });
     h.account = account_hook();
     h.top = top_hook();
+    h.panel = panel_hook();
     details_init(g, base, cave, {[](uint64_t n) { return std::to_string(n); }, [](int64_t t) { return "@" + std::to_string(t); }, [](const std::string &s) { return "<" + s + ">"; }});
     h.tooltip = details_known();
+    h.menu = member_hook(g, base);
     return bp::make_patches(g, base, (uint64_t)cave, (uint64_t)stubs, h, stubs, p);
 }
 X uint32_t t_add(const char *l, size_t n, uint16_t i) { return ui_add(l, n, i); }
@@ -62,10 +65,24 @@ X void t_details(int first, int count) // that many kinds, from the first one
         l.push_back({(DetailKind)i, std::string(kDetailNames[i]) + "=", "."});
     details_set(l);
 }
+X void t_permissions(int on)
+{
+    const PermissionsMenu m{"Permissions", "Owner!", "Admin!", "Unknown", "None", "Roles", {{"Moderation", {{1, "Kick"}, {2, "Ban"}}}, {"Text", {{11, "Send"}, {14, "Embed"}, {52, "Slow"}}}}};
+    member_set(on ? &m : nullptr);
+}
 X int t_servers() { return servers_read(); }
 X int t_activity() { return activity_read(); }
 X int t_set_activity(int v) { return activity_write(v); }
 X uint32_t t_account_add(const char *l, size_t n, uint16_t i, int danger) { return account_add({l, n}, i, danger); }
 X uint32_t t_top_add(const char *l, size_t n, uint16_t i, int danger) { return account_add({l, n}, i, danger, true); }
 X int t_account_update(uint32_t b, const char *l, size_t n, uint16_t i, int danger) { return account_update(b, {l, n}, i, danger); }
+X uint32_t t_panel(uint32_t id, const char *title, const char *text, const uint16_t *icons, int buttons) // -1: remove it
+{
+    if (buttons < 0)
+        return panel_set(id, nullptr);
+    Panel p{title, text, {}};
+    for (int i = 0; i < buttons; i++)
+        p.buttons.push_back({"b" + std::to_string(i), icons[i], !i});
+    return panel_set(id, &p);
+}
 X void t_account_remove(uint32_t b) { account_remove(b); }

@@ -1,6 +1,7 @@
-// What belongs to the signed in account: the "Share my activity" setting, unread servers, and the small buttons of mods.
+// What belongs to the signed in account: the "Share my activity" setting, unread servers, the small buttons of mods, and their lines of text.
 #pragma once
 #include "../common/patch.hpp"
+#include "host.hpp"
 #include <string>
 
 constexpr size_t kMaxAccountButtons = 8, kMaxTopButtons = 4;
@@ -28,3 +29,8 @@ void account_remove(uint32_t button);
 void account_on_click(void (*sink)(uint32_t button)); // called on the interface thread: must be quick
 uint64_t account_hook(); // 0 when there are no such buttons
 uint64_t top_hook();     // same
+
+// ---- panels: a line of text with buttons, above the microphone. Same rules. See Platform::set_panel for the arguments
+bool panels_known();
+uint32_t panel_set(uint32_t id, const Panel *panel);
+uint64_t panel_hook(); // 0 when there are none

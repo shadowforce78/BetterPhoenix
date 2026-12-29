@@ -45,12 +45,14 @@ namespace bp
         uint64_t account;         // buttons next to the microphone one, 0 = none
         uint64_t top;             // buttons above the server list, 0 = none
         bool tooltip;             // Cave::tooltip is ready
+        uint64_t panel;           // lines above the microphone, 0 = none
+        uint64_t menu;            // more rows in the menu of a member, 0 = none
     };
 
-    constexpr int kMaxPatches = 29; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for the tooltips, 1 for typing
+    constexpr int kMaxPatches = 31; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for the tooltips, 1 for the lines above the microphone, 1 for the menu of a member, 1 for typing
     constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes", kModsName[] = "Mods";
     static_assert(sizeof(Cave) <= 4096 && sizeof kPageName <= sizeof(Cave::name));
-    constexpr size_t kStubBytes = 272;
+    constexpr size_t kStubBytes = 304;
 
     // returns the number of patches
     // base : adresse de l'exe ; cave / stubs : adresses des deux zones ; stub : contenu a ecrire dans la zone des relais
@@ -64,7 +66,7 @@ namespace bp
             memcpy(d, &v, 4);
         };
         // relais : jmp [rip+0] ; adresse
-        const std::pair<int, uint64_t> relays[] = {{0, h.row}, {16, h.text}, {32, h.draw}, {48, h.page}, {192, h.account}, {256, h.top}};
+        const std::pair<int, uint64_t> relays[] = {{0, h.row}, {16, h.text}, {32, h.draw}, {48, h.page}, {192, h.account}, {256, h.top}, {272, h.panel}, {288, h.menu}};
         for (auto &[at, target] : relays)
         {
             static const uint8_t jmp[6] = {0xff, 0x25, 0, 0, 0, 0};
@@ -131,6 +133,10 @@ namespace bp
             add(o.row_append, {0xe8}, {0xe8}, 5, stubs + 192);
         if (h.top && o.rail_call)
             add(o.rail_call, {0xe8}, {0xe8}, 5, stubs + 256);
+        if (h.panel && o.panel_call)
+            add(o.panel_call, {0xe8}, {0xe8}, 5, stubs + 272);
+        if (h.menu && o.menu_call)
+            add(o.menu_call, {0xe8}, {0xe8}, 5, stubs + 288);
         if (h.tooltip && o.tip_lea)
             add(o.tip_lea, {0x48, 0x8d, 0x15}, {0x48, 0x8b, 0x15}, 7, cave + offsetof(Cave, tooltip));
         if (o.typing_call)

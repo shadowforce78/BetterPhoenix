@@ -139,6 +139,10 @@ namespace
                         printf("Servers cannot be marked as read by mods in this version: %s\n", l.reading_error().c_str());
                     if (!l.top_error().empty())
                         printf("No small buttons above the server list for this version: %s\n", l.top_error().c_str());
+                    if (!l.panel_error().empty())
+                        printf("No lines above the microphone for this version: %s\n", l.panel_error().c_str());
+                    if (!l.menu_error().empty())
+                        printf("No permissions in the menu of a member for this version: %s\n", l.menu_error().c_str());
                     if (!l.details_error().empty())
                         printf("No server details for mods in this version: %s\n", l.details_error().c_str());
                     if (!l.glass_error().empty())

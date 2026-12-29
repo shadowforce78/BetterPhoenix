@@ -1,6 +1,6 @@
 """Execute le vrai code de Discord.exe et le vrai code des boutons ensemble, dans un emulateur.
 Usage : python tests/emulate.py Discord.exe offsets.txt ui_shim.dll      (pip install unicorn pefile)"""
-import json, struct, sys
+import json, re, struct, sys
 import pefile
 from unicorn import *
 from unicorn.x86_const import *
@@ -119,7 +119,8 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "theme_lea1 theme_lea2 theme_lea3 theme_table theme_size theme_once theme_names theme_colors theme_json theme_json_size theme_skip theme_current "
          "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push "
          "act_session act_client act_id act_second act_lock act_unlock act_state act_read act_key act_set "
-         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad tip_lea tip_table tip_client tip_server srv_owner srv_boosts srv_locale srv_members srv_joined srv_roles srv_channels chan_map chan_get chan_type user_map user_get".split()]
+         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad tip_lea tip_table tip_client tip_server srv_owner srv_boosts srv_locale srv_members srv_joined srv_roles srv_channels chan_map chan_get chan_type user_map user_get panel_call text_cut div_style st_size st_least st_grow st_shrink st_basis st_padding st_align "
+         "menu_call menu_rows menu_grow menu_item menu_guild menu_user srv_people person_size person_id person_roles role_size role_name role_perms role_pos".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(4096)
 # Discord fills its theme table at startup from the embedded JSON; done here in Python
 if O["theme_table"]:
@@ -130,7 +131,7 @@ if O["theme_table"]:
         mu.mem_write(a + 0x60, struct.pack("<%dI" % O["theme_colors"], *[int(c[1:], 16) for c in x["colors"].values()])); mu.mem_write(a + O["theme_size"] - 4, bytes([t]))
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
 puzzle = alloc(16); mu.mem_write(puzzle, struct.pack("<III", *map(icons.index, ("PuzzlePiece", "PaintPalette", "Wrench"))))
-count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["tip_lea"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["tip_lea"]) + bool(O["panel_call"]) + bool(O["menu_call"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
 for i in range(count):
     b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
@@ -537,3 +538,122 @@ def account_test():
     assert draw_row() == []; print("account row: order, component, icon, look, click, 8 buttons at most: OK")
 if O["row_append"]: account_test()
 else: print("no buttons next to the microphone for this version")
+
+# ---- lines above the microphone. Discord's own code makes the component, the divs, the texts and what cuts them.
+def panel_test():
+    CARD, ROW, NODE = 0x1110, 0x2220, 0x3330; log, parts, cuts = [], [], []
+    handlers[B + O["node_new"]] = lambda: NODE
+    handlers[B + O["row_child"]] = lambda: log.append(("child", R(ARG[0]), R(ARG[1]))) or R(ARG[0])
+    def push(): parts.append(bytes(mu.mem_read(R(ARG[1]), 0x168))); log.append(("component", R(ARG[0]))); return R(ARG[0])
+    handlers[B + O["node_push"]] = push; handlers[B + O["btn_any"]] = small_button
+    def cut(): cuts.append(R(ARG[0]))  # then Discord's own code
+    def child(): assert R(ARG[2]) == cuts[-1] and bytes(mu.mem_read(R(ARG[2]) + 0x280, 2)) == b"\2\2" and mu.mem_read(R(ARG[2]) + 0x28, 1) == b"\x18"
+    handlers[B + O["text_cut"]] = cut; handlers[B + O["page_child"]] = child
+    def style(d, o, f): return struct.unpack(f, mu.mem_read(q(struct.unpack_from("<Q", d, 8)[0] + 0x448) + o, struct.calcsize(f)))
+    def kids(d):
+        n = struct.unpack_from("<Q", d, 0x80)[0]; n, data = (n, d[0x40:0x80]) if n <= 2 else (struct.unpack_from("<Q", d, 0x48)[0], None)
+        if data is None: data = bytes(mu.mem_read(struct.unpack_from("<Q", d, 0x40)[0], n * 0x20))
+        return [seen[struct.unpack_from("<Q", data, i * 0x20)[0]] for i in range(n)]
+    def show():
+        log.clear(); parts.clear(); cuts.clear(); sp = STACK + 0x180000; mu.reg_write(UC_X86_REG_RSP, sp); mu.reg_write(UC_X86_REG_RCX, CARD); mu.reg_write(UC_X86_REG_RDX, ROW)
+        mu.emu_start(B + O["panel_call"], B + O["panel_call"] + 5, count=2000000)
+        assert R(UC_X86_REG_RIP) == B + O["panel_call"] + 5 and R(UC_X86_REG_RAX) == CARD and R(UC_X86_REG_RSP) == sp
+        if not parts: assert log == [("child", CARD, ROW)]; return []
+        assert log == [("component", CARD), ("child", CARD, ROW)]
+        words = struct.unpack("<45Q", parts[0]); inside = lambda a: S <= a < S + ps.OPTIONAL_HEADER.SizeOfImage
+        rc, table = next((a, t) for a, t in zip(words, words[1:]) if inside(t) and HEAP <= a < HEAP + 0x400000); assert q(rc) == q(rc + 8) == 1 << 40
+        seen[:] = [None]; o = alloc(64); assert call(q(table + 40), o, rc + 16, 0, 0) == o; out = seen[q(o)]
+        wide = lambda d: style(d, O["st_size"], "<If") == (2, 1.0)
+        assert wide(out); lines = []
+        for line in kids(out):
+            words, *buttons = kids(line); assert wide(line) and style(line, O["st_align"], "B") == (4,) and style(line, O["st_padding"], "<IfIfIfIf") == (0, 8.0, 0, 8.0, 0, 0.0, 0, 12.0)
+            assert style(words, O["st_grow"], "<IfIf") == (1, 1.0, 1, 1.0) and style(words, O["st_basis"], "<If") == (2, 0.0) and style(words, O["st_least"], "<If") == (0, 0.0)
+            lines.append(buttons)
+        return lines
+    said = lambda: [x[:2] for x in seen if isinstance(x, tuple) and x[0] != "account"]
+    names = ["SkipBackward", "Pause", "SkipForward", "Star", "Eye", "Gift"]
+    def put(i, a, b, n): (p, _), (r, _) = text(a), text(b); k = alloc(16); mu.mem_write(k, struct.pack("<6H", *map(icons.index, names))); return call(E["t_panel"], i, p, r, k, n) & 0xffffffff
+    def click(e): call(q(e[8] + 0x28), e[7] + 16, 0, 0, 0); return call(E["t_clicked"]) & 0xffffffff
+    assert show() == []; a = put(0, "But en or \u00e9", "Someone", 3); assert a >> 31 == 1; (x,) = show(); print("  ", *said(), *[b[2:7] for b in x])
+    assert said() == [(17, "But en or \u00e9"), (15, "Someone")] and len(cuts) == 2 and [b[3:7] for b in x] == [(n, 1, 1, 8 if i else 3) for i, n in enumerate(names[:3])] and [click(b) for b in x] == [a + 1, a + 2, a + 3]
+    c = call(E["t_account_add"], *text("other"), 0, 0) & 0xffffffff; assert c > a + 5; call(E["t_account_remove"], c)
+    assert put(a, "Next", "", 1) == a; (y,) = show(); assert said() == [(17, "Next")] and len(y) == 1 and y[0][1] != x[0][1] and click(y[0]) == a + 1 and click(x[2]) == a + 3
+    assert put(a, "x", "", 6) == 0 and put(a + 1, "x", "", 0) == 0; b, d = put(0, "Two", "2", 5), put(0, "Three", "", 0); assert b and d and put(0, "Four", "", 0) == 0
+    lines = show(); assert [len(l) for l in lines] == [1, 5, 0] and [t for _, t in said()] == ["Next", "Two", "2", "Three"] and [click(k) for k in lines[1]] == [b + i for i in range(1, 6)]
+    for i in (a, b, d): call(E["t_panel"], i, 0, 0, 0, -1)
+    assert show() == []; del handlers[B + O["text_cut"]], handlers[B + O["page_child"]]; print("above the microphone: place, texts, buttons, click, 3 panels at most, removal: OK")
+if O["panel_call"]: panel_test()
+else: print("no lines above the microphone for this version")
+
+# ---- menu of a member. Discord's own code makes the look of a row, grows the list, and says what the roles allow.
+def menu_test():
+    ID, USER, OWNER, ROWS, SIZE = 81384788765712384, 0x1234567890, 0x77, 0x5550, 0x220
+    host, account, said, methods, state, log = 0x4440, alloc(0x100), alloc(0x1d0), alloc(64), alloc(0x10000), []; loc = B + O["page_loc"]
+    methods_trap = TRAP + 0x9000 + 16 * len(handlers); handlers[methods_trap] = lambda: account if R(ARG[0]) == host else 1 / 0; w(methods + 32, methods_trap)
+    def lock(): assert [R(ARG[1]), R(ARG[2])] == [account + O["act_client"], loc]; w(R(ARG[0]), state); log.append("lock"); return R(ARG[0])
+    handlers[B + O["act_lock"]] = lock; handlers[B + O["act_unlock"]] = lambda: log.append("unlock" if q(R(ARG[0])) == state else "wrong guard") or 0
+    def native():  # one row, in a list that is full
+        out, sp = R(ARG[0]), R(UC_X86_REG_RSP); assert [R(ARG[1]), R(ARG[2]), R(ARG[3]), q(sp + 0x28), q(sp + 0x30)] == [ROWS, 3, said, host, methods]
+        row = alloc(SIZE); w(row, 4); w(out, 1); w(out + 8, row); w(out + 16, 1); log.append("native"); return out
+    handlers[B + O["menu_rows"]] = native
+    # the function of Discord that computes the permissions, and the hash of an id in its table of the roles
+    image = bytes(mu.mem_read(B, pe.OPTIONAL_HEADER.SizeOfImage)); follow = lambda a: a + 5 + struct.unpack_from("<i", image, a + 1)[0]
+    (at,) = [m.start() for m in re.finditer(rb"\x49\x8d\x8c\x24..\xff\xff\x4c\x8d\x6d.\x4c\x89\xea\xe8....\x48\x83\xf8\x01", image, re.S)]
+    may = follow(image.index(b"\x48\x8d\x4d\xd0\xe8", at, at + 0xa0) + 4); hashed = follow(image.index(b"\x48\x89\xf2\xe8", may, may + 0x100) + 3)
+    ROLES = {ID: ("@everyone", 1 << 10 | 1 << 11, 0), 50: ("Mod", 1 << 1 | 1 << 11 | 1 << 2, 7), 51: ("\u00c9quipe", 1 << 14, 3), 52: ("Other", 1 << 40, 9), 53: ("Boss", 1 << 3, 8), 54: ("Nothing", 0, 3), 55: ("Slow", 1 << 52, 1)}
+    places, size = 16, O["role_size"]; roles = alloc(0x60); groups = alloc(places * (size + 1) + 16) + places * size; used = [0xff] * places; k = alloc(8)
+    for i in range(4): w(roles + 0x30 + 8 * i, 0x1111 * (i + 1))
+    for x, (name, bits, position) in ROLES.items():
+        w(k, x); h = call(B + hashed, roles + 0x30, k); p = h % places
+        while used[p] != 0xff: p = (p + 1) % places
+        used[p] = h >> 57; e = groups - (p + 1) * size; b = name.encode(); t = alloc(len(b) + 16); mu.mem_write(t + 16, b)
+        w(e, x); w(e + O["role_name"], t); w(e + O["role_name"] + 8, len(b)); w(e + O["role_perms"], bits); mu.mem_write(e + O["role_pos"], struct.pack("<i", position))
+    mu.mem_write(groups, bytes(used + used)); w(roles + 0x10, groups); w(roles + 0x18, places - 1); w(roles + 0x28, len(ROLES))
+    n = O["read_entry"]; table = alloc(4 * n + 20) + 4 * n; mu.mem_write(table, b"\xff\x22\x80\x33" * 5); entry = table - 2 * n; w(table - 4 * n, 99); w(entry, ID)
+    for i, x in enumerate((table, 3, 1, 2)): w(state + 0x10 + O["read_map"] + 8 * i, x)
+    people, held = alloc(3 * O["person_size"]), alloc(64); w(entry + O["srv_owner"], OWNER); w(entry + O["srv_roles"], roles); w(entry + O["srv_people"], people); w(entry + O["srv_people"] + 8, 3)
+    for i, x in enumerate((3, 4, USER)): w(people + i * O["person_size"] + O["person_id"], x)
+    def have(*ids):
+        me = people + 2 * O["person_size"] + O["person_roles"]; w(me, held); w(me + 8, len(ids))
+        for i, x in enumerate(ids): w(held + 8 * i, x)
+        # { 1, owner, roles, ids, how many, server, user }
+        ask = alloc(56); [w(ask + 8 * i, x) for i, x in enumerate((1, OWNER, roles + 0x10, held, len(ids), ID, USER))]; return call(B + may, ask)
+    freed = []
+    def rows(out):
+        cap, data, count = q(out), q(out + 8), q(out + 16); assert count <= cap; found = []
+        for i in range(count):
+            r = data + i * SIZE; kind = q(r)
+            if kind == 4: found.append("--"); continue
+            assert kind in (0, 2); look = r + (0x30 if kind == 0 else 0x20); rc, t = (q(r + 8), q(r + 16)) if kind == 0 else (q(r + 16), q(r + 24))
+            if kind == 0: assert q(r + 24) == 2
+            else: assert q(r + 8) == 0 and mu.mem_read(r + 0x178, 1) == b"\xff"  # Discord does not show the others
+            assert mu.mem_read(look + 0x90, 1) == b"\x18" and mu.mem_read(look + 0xa8, 1) == b"\xff" and q(rc) == q(rc + 8) == 1 << 40 and [q(t), q(t + 8), q(t + 16)] == [0, 8, 8]
+            name = string(q(look + 0x98), q(look + 0xa0)); f = q(t + 40); assert q(t + 24) == q(t + 32) == f
+            if kind == 0: found.append((name, lambda f=f, rc=rc: (lambda o: (call(f, o, rc + 16), rows(o))[1])(alloc(24))))
+            else: call(f, rc + 16, 0, 0, 0); found.append(name)
+        return found
+    def menu(user=USER, guild=ID, kind=1):
+        log.clear(); w(said, kind); w(said + 8, guild); w(said + O["menu_user"], user); out = alloc(24)
+        sp = STACK + 0x180000; w(sp + 0x20, host); w(sp + 0x28, methods); mu.reg_write(UC_X86_REG_RSP, sp)
+        for r, v in zip(ARG, (out, ROWS, 3, said)): mu.reg_write(r, v)
+        mu.emu_start(B + O["menu_call"], B + O["menu_call"] + 5, count=2000000); assert R(UC_X86_REG_RIP) == B + O["menu_call"] + 5 and R(UC_X86_REG_RSP) == sp
+        found = rows(out)
+        if len(found) == 1: assert found == ["--"]; return None
+        assert log == ["native", "lock", "unlock"] and found[:2] == ["--", "--"] and len(found) == 3 and found[2][0] == "Permissions"; return found[2][1]()
+    flat = lambda l: [x if isinstance(x, str) else x[0] for x in l]; inside = lambda l, name: next(x[1]() for x in l if not isinstance(x, str) and x[0] == name)
+    names = {1: "Kick", 2: "Ban", 11: "Send", 14: "Embed", 52: "Slow"}; allowed = lambda bits: [v for i, v in names.items() if bits >> i & 1]
+    have(50); assert menu() is None and log == ["native"]; call(E["t_permissions"], 1)
+    for ids in ((), (50,), (51, 50), (55, 54, 51), (50, 51, 52, 55), (50, 9999)):  # the same answer as Discord. 9999 was deleted
+        bits = have(*ids); top = menu(); shown = [x for g in top if not isinstance(g, str) and g[0] != "Roles" for x in g[1]()]
+        assert shown == allowed(bits) and flat(top)[-2:] == ["--", "Roles"], (ids, hex(bits), flat(top), shown)
+        assert flat(inside(top, "Roles")) == [ROLES[x][0] for x in sorted((x for x in ids if x in ROLES), key=lambda x: (-ROLES[x][2], x))] + ["@everyone"]
+    have(55, 54, 51, 50); top = menu(); assert flat(top) == ["Moderation (2)", "Text (3)", "--", "Roles"]; r = inside(top, "Roles")
+    assert flat(r) == ["Mod", "\u00c9quipe", "Nothing", "Slow", "@everyone"] and [flat(inside(r, x)) for x in flat(r)] == [["Kick", "Ban", "Send"], ["Embed"], ["None"], ["Slow"], ["Send"]]
+    assert have(53, 50) == 0x3f7fffffffffff; top = menu(); assert flat(top) == ["Admin!", "--", "Roles"] and flat(inside(inside(top, "Roles"), "Boss")) == ["Admin!"]
+    w(entry + O["srv_owner"], USER); assert flat(menu()) == ["Owner!", "--", "Roles"]; w(entry + O["srv_owner"], OWNER)
+    assert flat(menu(OWNER)) == ["Owner!"] and flat(menu(999)) == ["Unknown"] and flat(menu(guild=99)) == ["Unknown"] and flat(menu(guild=12345)) == ["Unknown"]
+    assert menu(kind=0) is None and log == ["native"] and menu(guild=0) is None  # private messages
+    w(roles + 0x28, 0); assert flat(menu()) == ["Unknown"]; w(roles + 0x28, len(ROLES))
+    call(E["t_permissions"], 0); assert menu() is None; print("menu of a member: same permissions as Discord, order of the roles, owner, administrator, not loaded, removal: OK")
+if O["menu_call"]: menu_test()
+else: print("nothing in the menu of a member for this version")

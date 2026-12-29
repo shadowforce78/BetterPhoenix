@@ -25,6 +25,7 @@ namespace
 constexpr size_t kMemory = 64 << 20, kStack = 256 << 10, kStoreMax = 1 << 20, kFileMax = 8 << 20;
 constexpr auto kMaxRun = std::chrono::seconds(2);
 constexpr int kMaxTimers = 1000;
+constexpr size_t kMaxPanelText = 300;                   // bytes, the rest is cut
 constexpr size_t kMaxDetails = 10, kMaxDetailText = 60; // per mod, bytes per line
 
 Platform P;
@@ -35,6 +36,8 @@ std::deque<uint32_t> g_clicks;
 std::deque<std::pair<std::string, bool>> g_switches; // host_enable
 int g_activity = -1; // last value given by host_activity
 std::deque<int> g_marked; // host_marked
+std::vector<Player> g_players; // last answer of host_players, and how many there were
+int g_players_version;
 std::string g_marking;    // id of the mod that waits for it, mod thread
 Clock::time_point g_marked_at; // last request
 bool g_stop;
@@ -110,7 +113,12 @@ struct Mod
     JSRuntime *rt = nullptr;
     JSContext *ctx = nullptr;
     JSValue api = JS_UNDEFINED;
-    std::set<uint32_t> buttons;
+    std::set<uint32_t> buttons, panels;
+    bool owns(uint32_t button) const // one of its buttons, or of the buttons of its panels
+    {
+        auto it = panels.lower_bound(button); // the first panel that is not before it: its own one comes just before that
+        return buttons.count(button) || (it != panels.begin() && button - *--it <= kMaxPanelButtons);
+    }
     std::map<int, Clock::time_point> timers;
     std::vector<std::pair<JSValue, JSValue>> rejected; // promesses rejetees que personne n'a encore traitees
     Clock::time_point deadline;
@@ -147,6 +155,17 @@ void set_details(Mod &m, std::vector<Detail> lines)
     for (auto &x : all)
         shown.insert(shown.end(), x.second.begin(), x.second.end());
     P.set_details(shown);
+}
+// The menu of a member belongs to one mod at a time. False: another one has it. Mod thread only.
+bool set_permissions(Mod &m, const PermissionsMenu *menu)
+{
+    static const Mod *owner;
+    if (owner && owner != &m)
+        return !menu;
+    if (owner || menu)
+        P.set_permissions(menu);
+    owner = menu ? &m : nullptr;
+    return true;
 }
 Mod &mod(JSContext *c) { return *(Mod *)JS_GetContextOpaque(c); }
 std::string to_str(JSContext *c, JSValueConst v)
@@ -316,6 +335,120 @@ NATIVE(n_set_details)
     set_details(mod(c), std::move(lines));
     return JS_UNDEFINED;
 }
+NATIVE(n_has_permissions) { return JS_NewBool(c, !!P.set_permissions); }
+// nothing, or a flat list: the six texts, then for each group its name, how many permissions, and two texts for each one
+NATIVE(n_set_permissions)
+{
+    if (!P.set_permissions)
+        return JS_ThrowPlainError(c, "nothing can be added to the menu of a member in this version of Discord");
+    if (JS_IsNull(a[0]))
+        return set_permissions(mod(c), nullptr), JS_UNDEFINED;
+    std::vector<std::string> all;
+    int64_t n = 0;
+    if (JS_GetLength(c, a[0], &n) < 0)
+        return JS_EXCEPTION;
+    if (n > 300)
+        return JS_ThrowRangeError(c, "setPermissionsMenu: too many texts");
+    for (uint32_t i = 0; i < n; i++)
+    {
+        JSValue v = JS_GetPropertyUint32(c, a[0], i);
+        all.push_back(to_str(c, v));
+        JS_FreeValue(c, v);
+        if (all.back().empty() || all.back().size() > kMaxDetailText)
+            return JS_ThrowRangeError(c, "setPermissionsMenu: a text is empty or too long, %d bytes at most", (int)kMaxDetailText);
+    }
+    if (all.size() < 6)
+        return JS_ThrowTypeError(c, "setPermissionsMenu: missing texts");
+    PermissionsMenu m{all[0], all[1], all[2], all[3], all[4], all[5], {}};
+    for (size_t i = 6; i + 1 < all.size();)
+    {
+        PermissionGroup g{all[i], {}};
+        const size_t end = i + 2 + 2 * strtoul(all[i + 1].c_str(), nullptr, 10);
+        for (i += 2; i + 1 < all.size() && i < end; i += 2)
+        {
+            const auto bit = std::find(std::begin(kPermissionNames), std::end(kPermissionNames), all[i]) - std::begin(kPermissionNames);
+            if (bit == std::size(kPermissionNames))
+                return JS_ThrowTypeError(c, "setPermissionsMenu: unknown permission: %s", all[i].c_str());
+            g.names.push_back({(uint8_t)bit, all[i + 1]});
+        }
+        m.groups.push_back(std::move(g));
+    }
+    if (!set_permissions(mod(c), &m))
+        return JS_ThrowPlainError(c, "another mod already has the menu of the members");
+    return JS_UNDEFINED;
+}
+NATIVE(n_has_panels) { return JS_NewBool(c, !!P.set_panel); }
+// id or 0, title, text, then label, icon and danger of each button in one list. Gives the id
+NATIVE(n_set_panel)
+{
+    if (!P.set_panel)
+        return JS_ThrowPlainError(c, "there is no place for panels in this version of Discord");
+    uint32_t id = 0;
+    JS_ToUint32(c, &id, a[0]);
+    if (id && !mod(c).panels.count(id))
+        return JS_ThrowPlainError(c, "this panel was removed");
+    Panel p{to_str(c, a[1]).substr(0, kMaxPanelText), to_str(c, a[2]).substr(0, kMaxPanelText), {}};
+    int64_t n = 0;
+    if (JS_GetLength(c, a[3], &n) < 0)
+        return JS_EXCEPTION;
+    if (n > (int64_t)kMaxPanelButtons * 3)
+        return JS_ThrowRangeError(c, "a panel has %d buttons at most", (int)kMaxPanelButtons);
+    for (uint32_t i = 0; i + 2 < n; i += 3)
+    {
+        JSValue v[3];
+        for (uint32_t k = 0; k < 3; k++)
+            v[k] = JS_GetPropertyUint32(c, a[3], i + k);
+        PanelButton b{};
+        const bool ok = button_args(c, v[0], v[1], b.label, b.icon);
+        b.danger = JS_ToBool(c, v[2]);
+        for (JSValue x : v)
+            JS_FreeValue(c, x);
+        if (!ok)
+            return JS_EXCEPTION;
+        p.buttons.push_back(b);
+    }
+    if (!(id = P.set_panel(id, &p)))
+        return JS_ThrowRangeError(c, "no room left above the microphone (%d panels in total)", (int)kMaxPanels);
+    mod(c).panels.insert(id);
+    return JS_NewUint32(c, id);
+}
+NATIVE(n_remove_panel)
+{
+    uint32_t id = 0;
+    JS_ToUint32(c, &id, a[0]);
+    if (mod(c).panels.erase(id))
+        P.set_panel(id, nullptr);
+    return JS_UNDEFINED;
+}
+// Every player in one list: app, title, artist, playing, can be paused, has a next one, has a previous one. null: not available
+NATIVE(n_players)
+{
+    static bool watching;
+    if (!P.watch_media)
+        return JS_NULL;
+    if (!watching) // only once a mod is interested
+        watching = true, P.watch_media();
+    std::vector<Player> all;
+    {
+        std::lock_guard l(g_mutex);
+        all = g_players;
+    }
+    JSValue r = JS_NewArray(c);
+    uint32_t n = 0;
+    for (const Player &p : all)
+        for (JSValue v : {JS_NewStringLen(c, p.app.data(), p.app.size()), JS_NewStringLen(c, p.title.data(), p.title.size()), JS_NewStringLen(c, p.artist.data(), p.artist.size()),
+                          JS_NewBool(c, p.playing), JS_NewBool(c, p.can_toggle), JS_NewBool(c, p.can_next), JS_NewBool(c, p.can_previous)})
+            JS_SetPropertyUint32(c, r, n++, v);
+    return r;
+}
+NATIVE(n_media)
+{
+    int what = 0;
+    JS_ToInt32(c, &what, a[1]);
+    if (P.media_command && what >= 0 && what <= (int)MediaCommand::kPrevious)
+        P.media_command(to_str(c, a[0]), (MediaCommand)what);
+    return JS_UNDEFINED;
+}
 NATIVE(n_rain)
 {
     int count = 0, size = 0;
@@ -418,9 +551,14 @@ void unload(Mod &m)
     for (uint32_t b : m.buttons)
         remove_button(b);
     m.buttons.clear();
+    for (uint32_t p : m.panels)
+        P.set_panel(p, nullptr);
+    m.panels.clear();
     set_quiet(m, false);
     if (P.set_details)
         set_details(m, {});
+    if (P.set_permissions)
+        set_permissions(m, nullptr);
     m.timers.clear();
     if (m.ctx)
     {
@@ -546,7 +684,9 @@ bool load(Mod &m, bool only_info = false)
                    {"clearTimer", n_clear_timer, 1}, {"readStore", n_read_store, 0}, {"writeStore", n_write_store, 1},
                    {"activity", n_activity, 0}, {"setActivity", n_set_activity, 1},
                    {"typing", n_typing, 0}, {"hideTyping", n_hide_typing, 1},
-                   {"markRead", n_mark_read, 0}, {"hasDetails", n_has_details, 0}, {"setDetails", n_set_details, 1}};
+                   {"markRead", n_mark_read, 0}, {"hasDetails", n_has_details, 0}, {"setDetails", n_set_details, 1},
+                   {"hasPermissions", n_has_permissions, 0}, {"setPermissions", n_set_permissions, 1},
+                   {"hasPanels", n_has_panels, 0}, {"setPanel", n_set_panel, 4}, {"removePanel", n_remove_panel, 1}, {"players", n_players, 0}, {"media", n_media, 2}};
     JSValue N = JS_NewObject(c), I = JS_NewObject(c), icons = JS_NewArray(c);
     for (auto &f : natives)
         JS_SetPropertyStr(c, N, f.name, JS_NewCFunction(c, f.fn, f.name, f.args));
@@ -701,6 +841,7 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
     fs::create_directories(data, ec);
     refresh(true);
     on_ready();
+    int players = 0;   // version already told to the mods
     int activity = -1; // what the mods just loaded may have seen: tell them if it is known since
     auto next_scan = Clock::now() + std::chrono::seconds(1);
     for (;;)
@@ -712,11 +853,11 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
                     until = std::min(until, t.second);
         std::deque<uint32_t> clicks;
         std::deque<std::pair<std::string, bool>> switches;
-        bool changed;
+        bool changed, played;
         std::deque<int> marked;
         {
             std::unique_lock l(g_mutex);
-            g_wake.wait_until(l, until, [&] { return g_stop || !g_clicks.empty() || !g_switches.empty() || !g_marked.empty() || g_activity != activity; });
+            g_wake.wait_until(l, until, [&] { return g_stop || !g_clicks.empty() || !g_switches.empty() || !g_marked.empty() || g_activity != activity || g_players_version != players; });
             if (g_stop)
                 break;
             clicks.swap(g_clicks);
@@ -724,6 +865,8 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
             marked.swap(g_marked);
             changed = g_activity != activity;
             activity = g_activity;
+            played = g_players_version != players;
+            players = g_players_version;
         }
         for (auto &[id, on] : switches)
         {
@@ -735,12 +878,16 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
             for (auto &[id, s] : g_slots)
                 if (s.mod)
                     call(*s.mod, "activity", 0);
+        if (played)
+            for (auto &[id, s] : g_slots)
+                if (s.mod)
+                    call(*s.mod, "players", 0);
         for (int n : marked)
             if (const auto s = g_slots.find(g_marking); s != g_slots.end() && s->second.mod)
                 call(*s->second.mod, "marked", (uint32_t)n);
         for (uint32_t b : clicks)
             for (auto &[id, s] : g_slots)
-                if (s.mod && s.mod->buttons.count(b))
+                if (s.mod && s.mod->owns(b))
                 {
                     s.mod->clicked = true;
                     call(*s.mod, "click", b);
@@ -797,6 +944,15 @@ void host_marked(int count)
         std::lock_guard l(g_mutex);
         if (g_marked.size() < 16)
             g_marked.push_back(count);
+    }
+    g_wake.notify_one();
+}
+void host_players(const std::vector<Player> &all)
+{
+    {
+        std::lock_guard l(g_mutex);
+        g_players = all;
+        g_players_version++;
     }
     g_wake.notify_one();
 }

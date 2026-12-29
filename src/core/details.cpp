@@ -31,33 +31,12 @@ template <class T> T load(const void *p, size_t at)
     return v;
 }
 
-// Discord keeps a pointer to the text for as long as it wants: each one is kept forever, once.
-std::unordered_map<std::string, char> *g_texts; // its keys never move. Interface thread only
-SharedString keep(const std::string &text)
-{
-    const std::string &s = g_texts->try_emplace(clean_text(text)).first->first;
-    return {0x18, s.c_str(), s.size()};
-}
-
 struct Facts
 {
     std::string values[(int)DetailKind::kCount]; // empty: not known, or nothing to say
     std::string &operator[](DetailKind k) { return values[(int)k]; }
 };
 
-// The entry of a server. The table is { groups, mask, room left, count }: see servers_read in account.cpp.
-const uint8_t *server(const uint8_t *state, uint64_t id)
-{
-    uint64_t t[4];
-    memcpy(t, state + g_o.read_map, sizeof t);
-    const uint8_t *groups = (const uint8_t *)t[0];
-    if (!groups || t[1] >= 0x10000 || (t[1] & (t[1] + 1)) || t[3] > t[1])
-        return nullptr;
-    for (uint64_t i = 0; t[3] && i <= t[1]; i++)
-        if (const uint8_t *e = groups - (i + 1) * g_o.read_entry; !(groups[i] & 0x80) && load<uint64_t>(e, 0) == id)
-            return e;
-    return nullptr;
-}
 using GetFn = const uint8_t *(*)(const void *map, const uint64_t *id);
 std::string owner_name(const uint8_t *state, const uint8_t *e)
 {
@@ -99,7 +78,7 @@ Facts look(const void *client, uint64_t id, const Lines &l)
     uint64_t guard[8] = {};
     fn<void *(*)(void *, const void *, const void *)>(g_o.act_lock)(guard, client, (const void *)(g_base + g_o.page_loc));
     const uint8_t *state = (const uint8_t *)guard[0] + 0x10;
-    const uint8_t *e = server(state, id);
+    const uint8_t *e = server_entry(g_o, state, id);
     if (e)
     {
         // optional numbers: 1 and the number, or 0
@@ -167,7 +146,7 @@ void *draw(DrawFn original, void *out, const uint8_t *closure, void *window, voi
     for (const Detail &d : l->all)
         if (const std::string &value = f[d.kind]; !value.empty())
         {
-            SharedString s = keep(d.before + value + d.after);
+            SharedString s = keep_text(d.before + value + d.after);
             Text text;
             fn<TextFn>(g_o.page_text)(&text, bp::kTextSmall, &s, where);
             fn<ChildFn>(g_o.page_child)(&column, &t, &text);
@@ -185,12 +164,33 @@ void *draw_again(void *out, const uint8_t *closure, void *window, void *app)
 }
 } // namespace
 
+SharedString keep_text(const std::string &text)
+{
+    static std::unordered_map<std::string, char> *texts; // its keys never move
+    if (!texts)
+        texts = new std::unordered_map<std::string, char>;
+    const std::string &s = texts->try_emplace(clean_text(text)).first->first;
+    return {0x18, s.c_str(), s.size()};
+}
+// The table is { groups, mask, room left, count }: see servers_read in account.cpp.
+const uint8_t *server_entry(const bp::Offsets &o, const uint8_t *state, uint64_t id)
+{
+    uint64_t t[4];
+    memcpy(t, state + o.read_map, sizeof t);
+    const uint8_t *groups = (const uint8_t *)t[0];
+    if (!groups || t[1] >= 0x10000 || (t[1] & (t[1] + 1)) || t[3] > t[1])
+        return nullptr;
+    for (uint64_t i = 0; t[3] && i <= t[1]; i++)
+        if (const uint8_t *e = groups - (i + 1) * o.read_entry; !(groups[i] & 0x80) && load<uint64_t>(e, 0) == id)
+            return e;
+    return nullptr;
+}
+
 void details_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave, const DetailFormat &format)
 {
     g_o = o, g_base = base, g_format = format;
     if (!(g_known = o.tip_lea && o.act_lock && o.act_unlock && o.page_text && o.page_loc))
         return;
-    g_texts = new std::unordered_map<std::string, char>;
     memcpy(g_table, (const void *)(base + o.tip_table), sizeof g_table);
     g_table[3] = (uint64_t)&draw_once;
     g_table[4] = g_table[5] = (uint64_t)&draw_again;

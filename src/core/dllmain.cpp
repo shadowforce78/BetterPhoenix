@@ -7,10 +7,12 @@
 // Aucun fichier de Discord n'est modifie. Le redemarrer enleve tout.
 #include "account.hpp"
 #include "details.hpp"
+#include "member.hpp"
 #include "effects.hpp"
 #include "glass.hpp"
 #include "host.hpp"
 #include "manager.hpp"
+#include "media.hpp"
 #include "page.hpp"
 #include "theme.hpp"
 #include "ui.hpp"
@@ -161,6 +163,8 @@ bool apply()
     hooks.account = g_themes ? account_hook() : 0;
     hooks.top = g_themes ? top_hook() : 0;
     hooks.tooltip = details_known();
+    hooks.menu = member_hook(g_o, (uint64_t)g_exe);
+    hooks.panel = g_themes ? panel_hook() : 0;
     const int count = bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, hooks, stub, p);
     for (int i = 0; i < count; i++) // tout verifier avant d'ecrire quoi que ce soit
         if (memcmp(g_exe + p[i].rva, p[i].expect, p[i].mask))
@@ -524,6 +528,15 @@ DWORD WINAPI mods_thread(void *)
         p.update_account_button = [](uint32_t b, const std::string &l, uint16_t i, bool d) { const bool ok = account_update(b, l, i, d); return redraw(), ok; };
         p.remove_account_button = [](uint32_t b) { account_remove(b), redraw(); };
     }
+    if (panels_known())
+    {
+        account_on_click(host_click);
+        p.set_panel = [](uint32_t id, const Panel *panel) { id = panel_set(id, panel); return PostMessageW(g_messages, kRedrawSoon, 0, 0), id; };
+    }
+    else
+        log_line("mods cannot add lines above the microphone in this version of Discord");
+    p.watch_media = [] { media_start(host_players); };
+    p.media_command = media_command;
     if (activity_known())
     {
         p.set_activity = [](bool shared) { PostMessageW(g_messages, kActivity, shared, 0); };
@@ -541,6 +554,10 @@ DWORD WINAPI mods_thread(void *)
         p.set_details = details_set;
     else
         log_line("mods cannot add server details to tooltips in this version of Discord");
+    if (g_o.menu_call)
+        p.set_permissions = member_set;
+    else
+        log_line("mods cannot add to the menu of a member in this version of Discord");
     p.rain = effects_rain;
     p.icons = g_o.icons;
     p.discord_version = discord_version();
