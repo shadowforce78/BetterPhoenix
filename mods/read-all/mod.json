@@ -1,0 +1,8 @@
+{
+  "name": "Read All",
+  "version": "1.0.1",
+  "author": "SaumonDeLuxe",
+  "description": "A small button above the server list that marks every server as read. Click it twice: it cannot be undone.",
+  "api": 1,
+  "main": "index.js"
+}

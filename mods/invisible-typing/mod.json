@@ -1,0 +1,8 @@
+{
+  "name": "Invisible Typing",
+  "version": "1.0.0",
+  "author": "SaumonDeLuxe",
+  "description": "Others do not see when you are typing. A button next to the microphone turns it on and off.",
+  "api": 1,
+  "main": "index.js"
+}

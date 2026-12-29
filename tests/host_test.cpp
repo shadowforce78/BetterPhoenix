@@ -1,5 +1,6 @@
 // Teste le moteur des mods sans Discord : isolation, erreurs, minuteries, stockage, rechargement.
 #include "../src/core/host.hpp"
+#include <atomic>
 #include <algorithm>
 #include <cassert>
 #include <fstream>
@@ -11,7 +12,8 @@ namespace fs = std::filesystem;
 static std::mutex mx;
 static std::string logs;
 static std::map<uint32_t, std::string> btn;
-static int rains, asked = -1;
+static std::atomic<int> reads, tops;
+static int rains, asked = -1, hidden = -1;
 static std::string problem = "?";
 static std::vector<ModInfo> mods;
 static bool running(const std::string &id, bool want)
@@ -79,6 +81,15 @@ int main()
     mk("api2", "", R"({"api":2})");
     fs::create_directories(m);
     fs::copy("mods/game-activity-toggle", m / "game-activity-toggle", fs::copy_options::recursive);
+    fs::copy("mods/invisible-typing", m / "invisible-typing", fs::copy_options::recursive);
+    fs::copy("mods/read-all", m / "read-all", fs::copy_options::recursive);
+    mk("lu", "const s=phoenix.servers; await s.markAllRead().catch(e=>console.log('SANS CLIC',e.message)); setTimeout(()=>s.markAllRead().catch(e=>console.log('MINUTEUR',e.message)),1);"
+             "phoenix.ui.addServerButton({label:'tard',async onClick(){await new Promise(r=>setTimeout(r,20)); s.markAllRead().catch(e=>console.log('TROP TARD',e.message))}});"
+             "phoenix.ui.addServerButton({label:'vite',onClick(){s.markAllRead().catch(e=>console.log('VITE',e.message))}})");
+    mk("attrape", "phoenix.ui.addServerButton({label:'attrape',async onClick(){try{await phoenix.servers.markAllRead()}catch(e){console.warn('ATTRAPE',e.message)}}});");
+    mk("discret", "const t=phoenix.typing; console.log('CACHE',t.hidden); t.setHidden(true); t.setHidden(true); console.log('CACHE',t.hidden); try{t.setHidden(1)}catch(e){console.log('REFUS5',e.name)}"
+                  "setTimeout(()=>{throw new Error('rate')},0)");
+    mk("rate", "phoenix.typing.setHidden(true); throw new Error('non')");
     mk("activite", "const a=phoenix.activity; console.log('AVANT',a.shared); try{a.setShared('x')}catch(e){console.log('REFUS4',e.name)}"
                    "a.onChange(()=>{throw new Error('premier')}); const stop=a.onChange(s=>{console.log('APRES',s,a.shared); stop()});"
                    "const b=phoenix.ui.addServerButton({label:'liste',onClick(){}}); b.danger=true; console.log('ROUGE',b.danger)");
@@ -96,15 +107,18 @@ int main()
     p.rain = [](const fs::path &, int, int) { rains++; };
     p.mods_changed = [](const std::vector<ModInfo> &m) { std::lock_guard l(mx); mods = m; };
     p.add_account_button = [&](const std::string &l, uint16_t i, bool d) { std::lock_guard g(mx); const uint32_t b = ++next | 0x80000000u; btn[b] = l + "/" + std::to_string(i) + (d ? "/rouge" : ""); return b; };
+    p.add_top_button = [&](const std::string &l, uint16_t i, bool d) { const uint32_t b = p.add_account_button("haut " + l, i, d); return tops++, b; };
     p.update_account_button = [](uint32_t b, const std::string &l, uint16_t i, bool d) { std::lock_guard g(mx); btn[b] = l + "/" + std::to_string(i) + (d ? "/rouge" : ""); return true; };
     p.remove_account_button = [](uint32_t b) { std::lock_guard g(mx); btn.erase(b); };
     p.set_activity = [](bool s) { std::lock_guard g(mx); asked = s; };
+    p.mark_read = [] { reads++; };
+    p.hide_typing = [](bool h) { std::lock_guard g(mx); hidden = h; };
     p.mods_switched = [](const std::string &s) { std::lock_guard l(mx); problem = s; };
-    p.icons = {"PuzzlePiece", "Star", "GameController"};
+    p.icons = {"PuzzlePiece", "Star", "GameController", "Keyboard", "DoubleCheckmark", "CircleQuestion", "CheckmarkLarge", "Warning"};
     p.discord_version = "2.0.1";
     std::thread t([&] { host_run(m, d / "data", p, [] { std::lock_guard l(mx); logs += "PRET\n"; }); });
     CHECK(has("PRET"));
-    CHECK(has("[ok] info : await ok ok 3") && has("timeout ok") && has("interval ok") && has("[ok] charge : T 1.0"));
+    CHECK(has("[ok] info : await ok ok 8") && has("timeout ok") && has("interval ok") && has("[ok] charge : T 1.0"));
     CHECK(has("[boucle] erreur : bloque") && !find("mort"));
     CHECK(has("[memoire] erreur : InternalError: out of memory") && has("[recursion] erreur : RangeError") && has("[syntaxe] erreur : SyntaxError"));
     { std::lock_guard l(mx); for (auto x : {"[syntaxe] charge", "[memoire] charge", "[recursion] charge", "[boucle] charge", "[api2] charge"}) if (logs.find(x) != std::string::npos) { std::cout << x << std::endl; _Exit(1); } }
@@ -161,6 +175,57 @@ int main()
     { std::lock_guard l(mx); CHECK_LOCKED(logs.find("APRES true") == std::string::npos); } // stopped after the first one
     fs::remove_all(m / "game-activity-toggle");
     CHECK(has("[game-activity-toggle] retire") && !find("Hide my game activity"));
+    auto has_button = [&](uint32_t b, const std::string &end) { std::lock_guard g(mx); return btn[b].ends_with(end); };
+    // servers marked as read: only during a click, and not twice in a row
+    auto look = [&](const std::string &l) { for (int i = 0; i < 70; i++) { if (uint32_t b = find(l)) return b; std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return 0u; };
+    CHECK(has("SANS CLIC servers can only") && has("MINUTEUR servers can only") && reads == 0);
+    host_click(find("tard"));
+    CHECK(has("TROP TARD servers can only") && reads == 0);
+    const uint32_t all = look("haut Mark all servers as read"); // above the server list
+    CHECK(all >> 31 && tops == 1);
+    host_click(all); // first click: a question, which goes away
+    CHECK(look("Click again to mark ALL servers as read") == all && has_button(all, "/rouge") && look("Mark all servers as read") == all && reads == 0);
+    host_click(all);
+    CHECK(look("Click again to mark ALL servers as read") == all);
+    host_click(all);
+    CHECK(look("Mark all servers as read") == all);
+    for (int i = 0; i < 50 && !reads; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    host_click(all); // busy: ignored
+    host_click(find("vite"));
+    CHECK(has("VITE servers were marked as read less than 5 seconds ago") && reads == 1);
+    host_click(find("attrape")); // an error that the mod handles is not reported as one of ours
+    CHECK(has("[attrape] attention : ATTRAPE servers were marked as read less than") && !has("[attrape] erreur"));
+    host_marked(42);
+    CHECK(look("Marked as read: 42") == all);
+    host_click(all), host_click(all); // too early: ignored, and not an error
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(find("Marked as read: 42") == all && !has("[read-all] erreur") && !has("[read-all] attention") && has("42 channels and events") && look("Mark all servers as read") == all && reads == 1);
+    host_click(all), host_click(all);
+    for (int i = 0; i < 50 && reads < 2; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    host_marked(-1);
+    CHECK(look("Discord did not let us mark the servers as read") == all && reads == 2 && has("[read-all] attention : Discord did not let us"));
+    // typing notices: hidden while one mod asks for it. A mod that failed to start does not count
+    auto shown = [&](const std::string &label) { uint32_t b = 0; for (int i = 0; i < 50 && !(b = find(label)); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100)); return b; };
+    const uint32_t keys = find("Show when I am typing");
+    CHECK(keys >> 31 && btn[keys] == "Show when I am typing/3/rouge" && has("CACHE false") && has("CACHE true") && has("REFUS5 TypeError") && running("rate", false));
+    auto quiet = [&](bool v) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (hidden == v) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    CHECK(quiet(true));
+    host_click(keys);
+    CHECK(shown("Hide when I am typing") == keys && quiet(true)); // "discret" still asks
+    fs::remove_all(m / "discret");
+    CHECK(has("[discret] retire") && quiet(false));
+    host_click(keys);
+    CHECK(quiet(true) && shown("Show when I am typing") == keys);
+    host_click(keys);
+    CHECK(quiet(false));
+    host_enable("invisible-typing", false);
+    CHECK(has("[invisible-typing] retire") && !find("Hide when I am typing"));
+    host_enable("_invisible-typing", true); // the choice is kept
+    CHECK(shown("Hide when I am typing") && quiet(false));
+    host_click(find("Hide when I am typing"));
+    CHECK(shown("Show when I am typing") && quiet(true));
+    host_enable("invisible-typing", false);
+    CHECK(quiet(false));
     fs::remove_all(m / "ok");
     CHECK(has("[ok] retire") && !find("n=2"));
     for (int i = 0; i < 30; i++) { { std::lock_guard l(mx); if (std::none_of(mods.begin(), mods.end(), [](auto &x) { return x.id == "ok"; })) break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); CHECK(i < 29); }

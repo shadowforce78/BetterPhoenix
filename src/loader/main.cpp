@@ -133,6 +133,12 @@ namespace
                         printf("Activity setting not available for this version: %s\n", l.activity_error().c_str());
                     if (!l.account_error().empty())
                         printf("No buttons next to the microphone for this version: %s\n", l.account_error().c_str());
+                    if (!l.typing_error().empty())
+                        printf("Typing notices cannot be hidden in this version: %s\n", l.typing_error().c_str());
+                    if (!l.reading_error().empty())
+                        printf("Servers cannot be marked as read by mods in this version: %s\n", l.reading_error().c_str());
+                    if (!l.top_error().empty())
+                        printf("No small buttons above the server list for this version: %s\n", l.top_error().c_str());
                     if (!l.glass_error().empty())
                         printf("No picture behind Discord for this version: %s\n", l.glass_error().c_str());
                 }

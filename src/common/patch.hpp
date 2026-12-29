@@ -33,6 +33,7 @@ namespace bp
         uint64_t themes;          // Discord's theme table, or our copy
         uint64_t app, app_borrow; // gpui's App and the state of its RefCell, saved each time the server list is drawn
         uint64_t view;            // the two 32 bit numbers of the view that draws it: they lead to the account in use
+        uint8_t quiet;            // 1: Discord must not tell the others that we are typing
     };
 
     struct Hooks
@@ -41,12 +42,13 @@ namespace bp
         uint64_t page;            // content of the settings tab, 0 = no tab
         bool themes;              // Cave::themes is ready
         uint64_t account;         // buttons next to the microphone one, 0 = none
+        uint64_t top;             // buttons above the server list, 0 = none
     };
 
-    constexpr int kMaxPatches = 26; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row
+    constexpr int kMaxPatches = 28; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for typing
     constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes", kModsName[] = "Mods";
     static_assert(sizeof(Cave) <= 4096 && sizeof kPageName <= sizeof(Cave::name));
-    constexpr size_t kStubBytes = 256;
+    constexpr size_t kStubBytes = 272;
 
     // returns the number of patches
     // base : adresse de l'exe ; cave / stubs : adresses des deux zones ; stub : contenu a ecrire dans la zone des relais
@@ -60,7 +62,7 @@ namespace bp
             memcpy(d, &v, 4);
         };
         // relais : jmp [rip+0] ; adresse
-        const std::pair<int, uint64_t> relays[] = {{0, h.row}, {16, h.text}, {32, h.draw}, {48, h.page}, {192, h.account}};
+        const std::pair<int, uint64_t> relays[] = {{0, h.row}, {16, h.text}, {32, h.draw}, {48, h.page}, {192, h.account}, {256, h.top}};
         for (auto &[at, target] : relays)
         {
             static const uint8_t jmp[6] = {0xff, 0x25, 0, 0, 0, 0};
@@ -125,6 +127,19 @@ namespace bp
         }
         if (h.account && o.row_append)
             add(o.row_append, {0xe8}, {0xe8}, 5, stubs + 192);
+        if (h.top && o.rail_call)
+            add(o.rail_call, {0xe8}, {0xe8}, 5, stubs + 256);
+        if (o.typing_call)
+        {
+            // typing: cmp byte [quiet], 0 ; je + ; mov dl, 1 ; xor r9d, r9d ; + jmp to the original.
+            // "forced, and no text": Discord forgets its last notice and sends nothing
+            static const uint8_t quiet[19] = {0x80, 0x3d, 0, 0, 0, 0, 0, 0x74, 5, 0xb2, 1, 0x45, 0x31, 0xc9, 0xe9};
+            uint8_t *t = stub + 224;
+            memcpy(t, quiet, sizeof quiet);
+            put32(t + 2, stubs + 224 + 7, cave + offsetof(Cave, quiet));
+            put32(t + 15, stubs + 224 + 19, base + o.typing_due);
+            add(o.typing_call, {0xe8}, {0xe8}, 5, stubs + 224);
+        }
         if (!h.page || !o.page_call)
             return n;
 

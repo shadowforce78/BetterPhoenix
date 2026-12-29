@@ -125,6 +125,7 @@ bool apply()
     hooks.page = page_hook();
     hooks.themes = g_themes;
     hooks.account = g_themes ? account_hook() : 0;
+    hooks.top = g_themes ? top_hook() : 0;
     const int count = bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, hooks, stub, p);
     for (int i = 0; i < count; i++) // tout verifier avant d'ecrire quoi que ce soit
         if (memcmp(g_exe + p[i].rva, p[i].expect, p[i].mask))
@@ -253,6 +254,25 @@ constexpr UINT kRefresh = WM_APP + 1, kRedraw = WM_APP + 2; // kRedraw: only the
 constexpr UINT kRedrawSoon = WM_APP + 3; // same, but many of these in a row make one: mods can send as many as they like
 constexpr UINT kActivity = WM_APP + 4;   // wParam: 0 hide the activity, 1 share it, 2 start watching it
 
+constexpr UINT kRead = WM_APP + 5;       // mark every server as read
+
+// Discord may be busy right now: try for 3 seconds. Called by a timer, on Discord's thread.
+void mark_read(HWND w, bool asked)
+{
+    static int tries;
+    if (asked)
+        tries = 0;
+    const int count = g_state == kDone ? servers_read() : -1;
+    if (count < 0 && ++tries < 30)
+    {
+        SetTimer(w, 5, 100, nullptr);
+        return;
+    }
+    KillTimer(w, 5);
+    log_line(count < 0 ? "servers: Discord did not let us mark them as read" : "servers marked as read, unread things: " + std::to_string(count));
+    host_marked(count);
+}
+
 // Follows the activity setting, and changes it when a mod asks. Called by a timer, on Discord's thread.
 void watch_activity(HWND w, int wanted)
 {
@@ -291,6 +311,11 @@ LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (m == kActivity || (m == WM_TIMER && wp == 4))
     {
         watch_activity(w, m == kActivity && wp < 2 ? (int)wp : -1);
+        return 0;
+    }
+    if (m == kRead || (m == WM_TIMER && wp == 5))
+    {
+        mark_read(w, m == kRead);
         return 0;
     }
     if (m == kRedrawSoon)
@@ -434,6 +459,8 @@ DWORD WINAPI mods_thread(void *)
                 log_line("activity setting not available for this version of Discord");
             if (!account_has_buttons())
                 log_line("no buttons next to the microphone for this version of Discord: they go to the server list");
+            if (!top_has_buttons())
+                log_line("no small buttons above the server list for this version of Discord: they go to the bottom of the list");
             if (HANDLE t = g_themes ? CreateThread(nullptr, 0, themes_thread, nullptr, 0, nullptr) : nullptr)
                 CloseHandle(t);
         }
@@ -448,13 +475,16 @@ DWORD WINAPI mods_thread(void *)
     Platform p;
     p.log = log_line;
     p.add_button = [](const std::string &l, uint16_t i) { return ui_add(l.data(), l.size(), i); };
-    p.update_button = [](uint32_t b, const std::string &l, uint16_t i) { return ui_update(b, l.data(), l.size(), i); };
+    p.update_button = [](uint32_t b, const std::string &l, uint16_t i) { const bool ok = ui_update(b, l.data(), l.size(), i); return PostMessageW(g_messages, kRedrawSoon, 0, 0), ok; };
     p.remove_button = ui_remove;
-    if (account_has_buttons())
+    if (account_has_buttons() || top_has_buttons())
     {
         static const auto redraw = [] { PostMessageW(g_messages, kRedrawSoon, 0, 0); };
         account_on_click(host_click);
-        p.add_account_button = [](const std::string &l, uint16_t i, bool d) { const uint32_t b = account_add(l, i, d); return redraw(), b; };
+        if (account_has_buttons())
+            p.add_account_button = [](const std::string &l, uint16_t i, bool d) { const uint32_t b = account_add(l, i, d); return redraw(), b; };
+        if (top_has_buttons())
+            p.add_top_button = [](const std::string &l, uint16_t i, bool d) { const uint32_t b = account_add(l, i, d, true); return redraw(), b; };
         p.update_account_button = [](uint32_t b, const std::string &l, uint16_t i, bool d) { const bool ok = account_update(b, l, i, d); return redraw(), ok; };
         p.remove_account_button = [](uint32_t b) { account_remove(b), redraw(); };
     }
@@ -463,6 +493,14 @@ DWORD WINAPI mods_thread(void *)
         p.set_activity = [](bool shared) { PostMessageW(g_messages, kActivity, shared, 0); };
         PostMessageW(g_messages, kActivity, 2, 0);
     }
+    if (servers_known())
+        p.mark_read = [] { PostMessageW(g_messages, kRead, 0, 0); };
+    else
+        log_line("servers cannot be marked as read by mods in this version of Discord");
+    if (g_o.typing_call) // one byte, read by Discord's code each time the text changes
+        p.hide_typing = [](bool hidden) { __atomic_store_n(&g_cave->quiet, hidden, __ATOMIC_RELAXED); };
+    else
+        log_line("typing notices cannot be hidden in this version of Discord");
     p.rain = effects_rain;
     p.icons = g_o.icons;
     p.discord_version = discord_version();

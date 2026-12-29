@@ -20,11 +20,15 @@ struct Platform
     std::function<bool(uint32_t, const std::string &label, uint16_t icon)> update_button;
     std::function<void(uint32_t)> remove_button;
     // next to the microphone; their ids have the highest bit set. All empty when this version of Discord has no such place
-    std::function<uint32_t(const std::string &label, uint16_t icon, bool danger)> add_account_button;
+    std::function<uint32_t(const std::string &label, uint16_t icon, bool danger)> add_account_button, add_top_button; // empty: not available
     std::function<bool(uint32_t, const std::string &label, uint16_t icon, bool danger)> update_account_button;
     std::function<void(uint32_t)> remove_account_button;
     // "Share my activity"; empty when it is not available. The answer comes back through host_activity
     std::function<void(bool shared)> set_activity;
+    // marks every server as read; empty when it is not available. Must not block: the answer comes back through host_marked
+    std::function<void()> mark_read;
+    // hides "X is typing..." from the others, or not; empty when it is not available. Must not block
+    std::function<void(bool hidden)> hide_typing;
     std::function<void(const std::filesystem::path &image, int count, int size)> rain;
     std::function<void(const std::vector<ModInfo> &)> mods_changed; // optional, called on the mod thread
     std::function<void(const std::string &)> mods_switched; // optional: answer to host_enable, empty when it worked
@@ -36,6 +40,7 @@ struct Platform
 void host_run(const std::filesystem::path &mods, const std::filesystem::path &data, Platform platform,
               const std::function<void()> &on_ready);
 void host_click(uint32_t button); // depuis n'importe quel thread, ne bloque pas
+void host_marked(int count); // answer to mark_read: how many things were unread, -1 when it failed. Any thread, does not block
 void host_activity(int state); // 1 shared, 0 hidden, -1 unknown. Any thread, does not block
 // Enables or disables a mod, by renaming its folder: "_" in front means disabled. Any thread, does not block
 void host_enable(const std::string &id, bool on);

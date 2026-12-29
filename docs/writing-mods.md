@@ -75,6 +75,14 @@ The returned button also has `danger`, and `update({ label, icon, danger })` to 
 All mods share 8 of these buttons. On a Discord version where this row is unknown, the button goes to the server list
 instead, without the red.
 
+### `phoenix.ui.addTopButton({ label, icon, danger, onClick })`
+
+Adds a small button (24 pixels) above the server list. Same options and same returned button as `addAccountButton`; the
+label is not drawn here either.
+
+All mods share 4 of these buttons, two per line. On a Discord version where this is not possible, the button goes to the
+bottom of the server list instead, without the red.
+
 ### `phoenix.activity`
 
 The *Share my activity* setting of the account: whether others see the game you are playing.
@@ -89,6 +97,28 @@ The *Share my activity* setting of the account: whether others see the game you 
 second, and only the last request counts. Change it only when the user asks, for example in a click.
 
 `mods/game-activity-toggle` uses both of these.
+
+### `phoenix.servers.markAllRead()`
+
+Marks every server as read, muted ones included, like *Mark As Read* in Discord's menu does for one server. Private
+messages are left alone. Returns a promise of the number of channels and events that were unread.
+
+It cannot be undone, so there are rules: it only works while one of your `onClick` handlers runs, before any `await`, and
+at most once every 5 seconds. Otherwise the promise is rejected. Ask the user to confirm first, like `mods/read-all`, where
+the first click only turns the button red.
+
+### `phoenix.typing`
+
+"... is typing", as the others see it when the user writes.
+
+| Member | Notes |
+|---|---|
+| `hidden` | whether this mod hides it: `true`, `false`, or `null` when it is not available |
+| `setHidden(value)` | `true` or `false`. Applies at once, in every conversation |
+
+It stays hidden as long as at least one mod asks for it, and comes back when the mod is disabled. It is not kept between
+launches: save the user's choice in `phoenix.storage`, like `mods/invisible-typing`. A mod never learns that the user is
+typing, nor what.
 
 ### `phoenix.ui.icons`
 
@@ -155,7 +185,8 @@ Mods are isolated so that installing one does not put an account at risk. Each m
 and:
 
 - has no network access, and no access to Discord's memory, messages or account. The only setting of the account it can
-  read or change is the one of `phoenix.activity`;
+  read or change is the one of `phoenix.activity`, and the only thing it can keep from being sent is the typing notice. The
+  only action it can do for the user is `phoenix.servers.markAllRead`, during a click;
 - can only read files in its own folder, through `import` and `rain`;
 - is limited to 64 MB of memory;
 - is stopped if it blocks for more than 2 seconds. Split long work with `setTimeout`;

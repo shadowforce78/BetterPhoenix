@@ -34,10 +34,14 @@ The executable is not signed, so Windows or an antivirus may show a warning.
 ## Mods
 
 Each folder in `mods/` is a mod. Enable or disable them in the **Mods** tab of Discord's settings: it applies right away, and
-is kept for next time. The tab only puts `_` in front of the name of the folder, which you can also do by hand. Two mods are included:
+is kept for next time. The tab only puts `_` in front of the name of the folder, which you can also do by hand. Four mods are included:
 
 - `game-activity-toggle` adds a button next to the microphone that shows or hides the game you are playing. It is red
   while the game is hidden. Inspired by DevilBro's GameActivityToggle for BetterDiscord.
+- `invisible-typing` hides "... is typing" from the others while you write. Its button is next to the microphone too, red
+  while it hides. Inspired by Strencher's InvisibleTyping for BetterDiscord.
+- `read-all` adds a small button above the server list that marks every server as read. Click it twice: it cannot be undone. Private
+  messages are left alone. Inspired by DevilBro's ReadAllNotificationsButton for BetterDiscord.
 - `saumons` makes salmon rain over Discord, and is a good example to start from.
 
 To write your own, read **[Writing mods](docs/writing-mods.md)**. The short version:

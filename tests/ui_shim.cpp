@@ -29,6 +29,7 @@ X int t_setup(const uint32_t *v, uint64_t base, bp::Cave *cave, uint8_t *stubs, 
     account_init(g, base, cave);
     account_on_click([](uint32_t b) { g_clicked = b; });
     h.account = account_hook();
+    h.top = top_hook();
     return bp::make_patches(g, base, (uint64_t)cave, (uint64_t)stubs, h, stubs, p);
 }
 X uint32_t t_add(const char *l, size_t n, uint16_t i) { return ui_add(l, n, i); }
@@ -50,8 +51,11 @@ X uint64_t *t_themes() { return &g_cave->themes; }
 X int t_gradient() { return theme_gradient(); }
 X int t_refresh() { return theme_refresh(g_why); }
 X uint64_t *t_view() { return &g_cave->view; }
+X void t_quiet(int v) { g_cave->quiet = (uint8_t)v; }
+X int t_servers() { return servers_read(); }
 X int t_activity() { return activity_read(); }
 X int t_set_activity(int v) { return activity_write(v); }
 X uint32_t t_account_add(const char *l, size_t n, uint16_t i, int danger) { return account_add({l, n}, i, danger); }
+X uint32_t t_top_add(const char *l, size_t n, uint16_t i, int danger) { return account_add({l, n}, i, danger, true); }
 X int t_account_update(uint32_t b, const char *l, size_t n, uint16_t i, int danger) { return account_update(b, {l, n}, i, danger); }
 X void t_account_remove(uint32_t b) { account_remove(b); }

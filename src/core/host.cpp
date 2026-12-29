@@ -33,6 +33,9 @@ std::condition_variable g_wake;
 std::deque<uint32_t> g_clicks;
 std::deque<std::pair<std::string, bool>> g_switches; // host_enable
 int g_activity = -1; // last value given by host_activity
+std::deque<int> g_marked; // host_marked
+std::string g_marking;    // id of the mod that waits for it, mod thread
+Clock::time_point g_marked_at; // last request
 bool g_stop;
 
 std::string utf8(const fs::path &p)
@@ -111,10 +114,22 @@ struct Mod
     std::vector<std::pair<JSValue, JSValue>> rejected; // promesses rejetees que personne n'a encore traitees
     Clock::time_point deadline;
     bool dead = false; // arrete apres un depassement de temps
+    bool quiet = false; // hides the typing notices
+    bool clicked = false; // the user has just clicked one of its buttons: the only time it may mark servers as read
 
     void log(const char *level, const std::string &s) { P.log("[" + id + "] " + level + " : " + s); }
 };
 
+// Typing notices are hidden as long as one mod asks for it. Mod thread only.
+void set_quiet(Mod &m, bool quiet)
+{
+    static int mods;
+    if (m.quiet == quiet)
+        return;
+    m.quiet = quiet;
+    mods += quiet ? 1 : -1;
+    P.hide_typing(mods > 0);
+}
 Mod &mod(JSContext *c) { return *(Mod *)JS_GetContextOpaque(c); }
 std::string to_str(JSContext *c, JSValueConst v)
 {
@@ -152,6 +167,7 @@ void report(Mod &m)
 // ---- fonctions natives visibles par le prelude
 bool account_button(uint32_t b) { return b >> 31; } // the two kinds of ids never overlap
 void remove_button(uint32_t b) { account_button(b) ? P.remove_account_button(b) : P.remove_button(b); }
+// Never JS_ThrowInternalError: QuickJS keeps it for a mod that runs for too long, and try/catch does not see it.
 #define NATIVE(name) JSValue name(JSContext *c, JSValueConst, int, [[maybe_unused]] JSValueConst *a)
 
 NATIVE(n_log)
@@ -176,11 +192,14 @@ NATIVE(n_add)
     uint16_t i;
     if (!button_args(c, a[0], a[1], l, i))
         return JS_EXCEPTION;
-    if (JS_ToBool(c, a[2]) && P.add_account_button) // without it, the server list is the next best place
+    int place = 0; // 0: bottom of the server list, 1: next to the microphone, 2: above the server list
+    JS_ToInt32(c, &place, a[2]);
+    if (const auto &add = place == 2 ? P.add_top_button : P.add_account_button; place && add) // without it, the server list is the next best place
     {
-        const uint32_t b = P.add_account_button(l, i, JS_ToBool(c, a[3]));
+        const uint32_t b = add(l, i, JS_ToBool(c, a[3]));
         if (!b)
-            return JS_ThrowRangeError(c, "no room left next to the microphone (8 buttons in total)");
+            return JS_ThrowRangeError(c, place == 2 ? "no room left above the server list (4 buttons in total)"
+                                                    : "no room left next to the microphone (8 buttons in total)");
         mod(c).buttons.insert(b);
         return JS_NewUint32(c, b);
     }
@@ -199,7 +218,7 @@ NATIVE(n_update)
     if (!button_args(c, a[1], a[2], l, i))
         return JS_EXCEPTION;
     if (!mod(c).buttons.count(b) || !(account_button(b) ? P.update_account_button(b, l, i, JS_ToBool(c, a[3])) : P.update_button(b, l, i)))
-        return JS_ThrowInternalError(c, "bouton introuvable");
+        return JS_ThrowPlainError(c, "bouton introuvable");
     return JS_UNDEFINED;
 }
 NATIVE(n_remove)
@@ -220,8 +239,32 @@ NATIVE(n_activity)
 NATIVE(n_set_activity)
 {
     if (!P.set_activity)
-        return JS_ThrowInternalError(c, "the activity setting is not available for this version of Discord");
+        return JS_ThrowPlainError(c, "the activity setting is not available for this version of Discord");
     P.set_activity(JS_ToBool(c, a[0]));
+    return JS_UNDEFINED;
+}
+// It cannot be undone, so a mod cannot do it by itself: only while it handles a click, and not in a loop.
+NATIVE(n_mark_read)
+{
+    if (!P.mark_read)
+        return JS_ThrowPlainError(c, "servers cannot be marked as read in this version of Discord");
+    if (!mod(c).clicked)
+        return JS_ThrowPlainError(c, "servers can only be marked as read when the user clicks: call this first in onClick");
+    if (g_marked_at != Clock::time_point() && Clock::now() - g_marked_at < std::chrono::seconds(5))
+        return JS_ThrowPlainError(c, "servers were marked as read less than 5 seconds ago");
+    g_marked_at = Clock::now(), g_marking = mod(c).id;
+    P.mark_read();
+    return JS_UNDEFINED;
+}
+NATIVE(n_typing)
+{
+    return P.hide_typing ? JS_NewBool(c, mod(c).quiet) : JS_NULL;
+}
+NATIVE(n_hide_typing)
+{
+    if (!P.hide_typing)
+        return JS_ThrowPlainError(c, "typing notices cannot be hidden in this version of Discord");
+    set_quiet(mod(c), JS_ToBool(c, a[0]));
     return JS_UNDEFINED;
 }
 NATIVE(n_rain)
@@ -269,7 +312,7 @@ NATIVE(n_write_store)
     if (s.size() > kStoreMax)
         return JS_ThrowRangeError(c, "stockage limite a 1 Mo par mod");
     if (!write_file(g_data / (mod(c).id + ".json"), s))
-        return JS_ThrowInternalError(c, "ecriture impossible");
+        return JS_ThrowPlainError(c, "ecriture impossible");
     return JS_UNDEFINED;
 }
 
@@ -326,6 +369,7 @@ void unload(Mod &m)
     for (uint32_t b : m.buttons)
         remove_button(b);
     m.buttons.clear();
+    set_quiet(m, false);
     m.timers.clear();
     if (m.ctx)
     {
@@ -449,7 +493,9 @@ bool load(Mod &m, bool only_info = false)
     } natives[] = {{"log", n_log, 2},           {"addButton", n_add, 4},     {"updateButton", n_update, 4},
                    {"removeButton", n_remove, 1}, {"rain", n_rain, 3},         {"setTimer", n_set_timer, 2},
                    {"clearTimer", n_clear_timer, 1}, {"readStore", n_read_store, 0}, {"writeStore", n_write_store, 1},
-                   {"activity", n_activity, 0}, {"setActivity", n_set_activity, 1}};
+                   {"activity", n_activity, 0}, {"setActivity", n_set_activity, 1},
+                   {"typing", n_typing, 0}, {"hideTyping", n_hide_typing, 1},
+                   {"markRead", n_mark_read, 0}};
     JSValue N = JS_NewObject(c), I = JS_NewObject(c), icons = JS_NewArray(c);
     for (auto &f : natives)
         JS_SetPropertyStr(c, N, f.name, JS_NewCFunction(c, f.fn, f.name, f.args));
@@ -616,13 +662,15 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
         std::deque<uint32_t> clicks;
         std::deque<std::pair<std::string, bool>> switches;
         bool changed;
+        std::deque<int> marked;
         {
             std::unique_lock l(g_mutex);
-            g_wake.wait_until(l, until, [&] { return g_stop || !g_clicks.empty() || !g_switches.empty() || g_activity != activity; });
+            g_wake.wait_until(l, until, [&] { return g_stop || !g_clicks.empty() || !g_switches.empty() || !g_marked.empty() || g_activity != activity; });
             if (g_stop)
                 break;
             clicks.swap(g_clicks);
             switches.swap(g_switches);
+            marked.swap(g_marked);
             changed = g_activity != activity;
             activity = g_activity;
         }
@@ -636,11 +684,17 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
             for (auto &[id, s] : g_slots)
                 if (s.mod)
                     call(*s.mod, "activity", 0);
+        for (int n : marked)
+            if (const auto s = g_slots.find(g_marking); s != g_slots.end() && s->second.mod)
+                call(*s->second.mod, "marked", (uint32_t)n);
         for (uint32_t b : clicks)
             for (auto &[id, s] : g_slots)
                 if (s.mod && s.mod->buttons.count(b))
                 {
+                    s.mod->clicked = true;
                     call(*s.mod, "click", b);
+                    if (s.mod)
+                        s.mod->clicked = false;
                     break;
                 }
         auto now = Clock::now();
@@ -683,6 +737,15 @@ void host_enable(const std::string &id, bool on)
         std::lock_guard l(g_mutex);
         if (g_switches.size() < 16)
             g_switches.emplace_back(id, on);
+    }
+    g_wake.notify_one();
+}
+void host_marked(int count)
+{
+    {
+        std::lock_guard l(g_mutex);
+        if (g_marked.size() < 16)
+            g_marked.push_back(count);
     }
     g_wake.notify_one();
 }

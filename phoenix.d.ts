@@ -53,6 +53,17 @@ declare const phoenix: {
             danger?: boolean;
             onClick: (button: AccountButton) => void;
         }): AccountButton;
+        /**
+         * Adds a small button above the server list. 4 in total, shared by all mods, two per line.
+         * On a Discord version where this is not possible, the button goes to the bottom of the list instead.
+         */
+        addTopButton(options: {
+            label: string;
+            /** Defaults to "PuzzlePiece". */
+            icon?: string;
+            danger?: boolean;
+            onClick: (button: AccountButton) => void;
+        }): AccountButton;
         /** Every Discord icon that can be used by name. Depends on the Discord version. */
         readonly icons: readonly string[];
     };
@@ -75,6 +86,21 @@ declare const phoenix: {
         setShared(shared: boolean): void;
         /** Called after every change, also those made in Discord's settings or on another device. Returns a function that stops it. */
         onChange(handler: (shared: boolean | null) => void): () => void;
+    };
+    readonly servers: {
+        /**
+         * Marks every server as read, like Discord's own menu does for one. Private messages are left alone. It cannot be undone:
+         * it only works in an onClick handler, before any await, and at most once every 5 seconds.
+         * Gives how many channels and events were unread.
+         */
+        markAllRead(): Promise<number>;
+    };
+    /** "X is typing...", as the others see it. */
+    readonly typing: {
+        /** Whether this mod hides it. null: not available for this version of Discord. */
+        readonly hidden: boolean | null;
+        /** Applies to every conversation, until the mod is disabled. Not kept between launches. Throws when not available. */
+        setHidden(hidden: boolean): void;
     };
     /** JSON values kept between launches, 1 MB per mod. */
     readonly storage: {

@@ -110,6 +110,7 @@ def run_row(slot):
 orig = run_list(); native = run_row(0); vt0 = B + O["vtable"]
 print("sans mod :", orig[0], "|", native["label"], native["icon"])
 assert orig == (["rail-add", "rail-discover"], [(13, 0, 0, 0), (14, 0, 0, 0)]) and native["vt"] == vt0
+old_rail = bytes(mu.mem_read(B + O["rail_call"] + 1, 4))
 old = {n: bytes(mu.mem_read(B + O[n], 18)) for n in O if n.startswith("page_")}
 names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table_count row_call tile_fn text_call text_fn draw_call draw_fn vt_lea vtable items_off tile_tag default_icon page_sec_lea1 page_sec_lea2 page_sec_lea3 page_sections page_section_count page_icon_lea "
          "page_icons page_count page_label page_label_tail page_filter page_call page_loc page_any page_text page_child page_flex page_col page_gap "
@@ -117,7 +118,7 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "theme_lea1 theme_lea2 theme_lea3 theme_table theme_size theme_once theme_names theme_colors theme_json theme_json_size theme_skip theme_current "
          "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push "
          "act_session act_client act_id act_second act_lock act_unlock act_state act_read act_key act_set "
-         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push".split()]
+         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(4096)
 # Discord fills its theme table at startup from the embedded JSON; done here in Python
 if O["theme_table"]:
@@ -128,7 +129,7 @@ if O["theme_table"]:
         mu.mem_write(a + 0x60, struct.pack("<%dI" % O["theme_colors"], *[int(c[1:], 16) for c in x["colors"].values()])); mu.mem_write(a + O["theme_size"] - 4, bytes([t]))
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
 puzzle = alloc(16); mu.mem_write(puzzle, struct.pack("<III", *map(icons.index, ("PuzzlePiece", "PaintPalette", "Wrench"))))
-count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]), string(call(E["t_why"]), 80)
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
 for i in range(count):
     b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
@@ -311,6 +312,117 @@ def activity_test():
 if O["act_set"]: activity_test()
 else: print("no activity setting for this version")
 
+# ---- mark every server as read. The table of servers is filled with Discord's own hashes, and read again by its own code;
+# the lock and the four steps that need a whole state are replaced, to check what they are given.
+def servers_test():
+    app, entry, state, loc = q(call(E["t_app"])), alloc(0x100), alloc(0x10000), B + O["page_loc"]; client = entry + O["act_client"]
+    core = state + 0x10; table, size = core + O["read_map"], O["read_entry"]; log = []; busy = [entry]
+    def near(sig, start, n):  # the only place where these bytes are, None = any
+        mem = bytes(mu.mem_read(start, n)); r = [i for i in range(n - len(sig)) if all(s is None or mem[i + k] == s for k, s in enumerate(sig))]; assert len(r) == 1, r; return start + r[0]
+    sig = lambda s: [None if x == "?" else int(x, 16) for x in s.split()]
+    follow = lambda a: a + 5 + struct.unpack("<i", mu.mem_read(a + 1, 4))[0]
+    pick = follow(near(sig("48 8D 4D ? 49 89 D8 4D 89 F1 E8"), B + O["read_collect"], 0xa0) + 10)
+    chain = follow(near(sig("48 8D 4D ? 48 8D 55 ? E8"), pick, 0x80) + 8); step1 = follow(near(sig("48 89 D1 E8"), chain, 0x40) + 3)
+    find = follow(near(sig("49 8B 57 50 4C 8B 00 48 8D 4D ? E8"), step1, 0x90) + 11)
+    hashed = follow(near(sig("4C 89 FA E8"), find, 0x80) + 3); found = near(sig("48 8D 86"), find, 0x180)
+    def fill(ids, places):
+        groups = alloc(places * size + places + 16) + places * size; k = alloc(8); at = {}; state_of = [0x80 if p % 5 == 3 else 0xff for p in range(places)]  # deleted, or empty
+        for i in ids:
+            w(k, i); h = call(hashed, q(table + 0x20), k); p, step = h % places, 0
+            while not (free := [x % places for x in range(p, p + 16) if state_of[x % places] == 0xff]): step += 16; p = (p + step) % places
+            p = free[0]; state_of[p] = h >> 57
+            w(groups - (p + 1) * size, i); at[i] = groups - p * size
+        mu.mem_write(groups, bytes(state_of + state_of[:16]))
+        w(table, groups); w(table + 8, places - 1); w(table + 16, places); w(table + 24, len(ids)); return at
+    w(table + 0x20, 0x1122334455667788); servers = [(1 << 60) + 977 * i * i + i for i in range(1, 91)]; at = fill(servers, 128)
+    for i in servers + [5, 1 << 61]:  # Discord finds each one where we put it, and not the others
+        sp = STACK + 0x180000 - 8; mu.reg_write(UC_X86_REG_RSP, sp)
+        for r, v in zip(ARG, (alloc(64), core, i)): mu.reg_write(r, v)
+        mu.emu_start(find, found, count=100000); assert R(UC_X86_REG_RIP) == found and R(UC_X86_REG_RSI) == at.get(i, 0)
+    handlers[B + O["act_session"]] = lambda: busy[0]
+    def lock(): assert [R(ARG[1]), R(ARG[2])] == [client, loc]; w(R(ARG[0]), state); log.append("lock"); return R(ARG[0])
+    handlers[B + O["act_lock"]] = lock
+    handlers[B + O["act_unlock"]] = lambda: log.append("unlock" if q(R(ARG[0])) == state else "wrong guard") or 0
+    handlers[B + O["read_now"]] = lambda: 0x1234 if R(ARG[0]) == client else 0
+    entries, events = 0x5550, 0x6660
+    def collect():
+        out, what = R(ARG[0]), R(ARG[2]); assert [R(ARG[1]), R(ARG[3])] == [client, loc] and q(q(what + 16)) == 0x1234
+        log.append(sorted(q(q(what) + 8 * i) for i in range(q(what + 8))))
+        for i, v in enumerate((9, entries, 7, 4, events, 2)): w(out + 8 * i, v)
+        return out
+    handlers[B + O["read_collect"]] = collect
+    handlers[B + O["read_notify"]] = lambda: log.append(("notify", R(ARG[0]), *(q(R(ARG[1]) + 8 * i) for i in range(3)))) or 0
+    handlers[B + O["read_send"]] = lambda: log.append(("send", R(ARG[0]), R(ARG[1]), R(ARG[2]))) or 0
+    handlers[B + O["read_free"]] = lambda: log.append(("free", *(q(R(ARG[0]) + 8 * i) for i in range(3)))) or 0
+    # operator new and delete of our DLL are malloc and free
+    go = lambda: struct.unpack("<i", struct.pack("<I", call(E["t_servers"]) & 0xffffffff))[0]
+    assert go() == 7 and log == ["lock", "unlock", sorted(servers), ("notify", client, 4, events, 2), ("send", client, entries, 7), ("free", 9, entries, 7)], log
+    # no server; a table that does not add up; Discord busy; nobody signed in: nothing is sent
+    log.clear(); w(table + 24, 0); assert go() == 0 and log == ["lock", "unlock"]
+    for off, v in ((24, 91), (24, 200), (8, 126), (8, 2**40 - 1), (0, 0)): fill(servers, 128); w(table + off, v); log.clear(); assert go() == -1 and log == ["lock", "unlock"], (off, v)
+    log.clear(); w(app - 8, 1); assert go() == -1 and not log; w(app - 8, 0); busy[0] = 0; assert go() == -1 and not log
+    for f in ("act_session", "act_lock", "act_unlock", "read_now", "read_collect", "read_notify", "read_send", "read_free"): del handlers[B + O[f]]
+    print("servers: found by Discord, listed, marked as read, refused: OK")
+if O["read_send"]: servers_test()
+else: print("servers cannot be marked as read in this version")
+
+# ---- typing notices. Discord's own code decides, from the text; the call that reaches it is the patched one.
+def typing_test():
+    state, txt, sp = alloc(0x40), text("salut")[0], STACK + 0x180000
+    def due(length, now, forced=0):  # as the function around the call prepares it
+        mu.reg_write(UC_X86_REG_RSP, sp); w(sp + 0x20, 0); w(sp + 0x28, now)
+        for r, v in zip(ARG, (state, forced, txt, length)): mu.reg_write(r, v)
+        mu.emu_start(B + O["typing_call"], B + O["typing_call"] + 5, count=5000)
+        assert R(UC_X86_REG_RSP) == sp and R(UC_X86_REG_RIP) == B + O["typing_call"] + 5; return R(UC_X86_REG_RAX) & 1
+    empty = lambda: q(state) == 0 and q(state + 0x10) == 0
+    T = 1000000
+    assert due(5, T) == 1 and not empty() and due(5, T + 1000) == 0 and not empty()  # as before: once every 8 seconds
+    call(E["t_quiet"], 1); assert due(5, T + 9000) == 0 and empty()
+    assert due(5, T + 30000) == 0 and due(5, T + 30000, 1) == 0 and due(0, T + 30000) == 0 and empty()
+    call(E["t_quiet"], 0); assert due(5, T + 30001) == 1 and not empty() and due(0, T + 30002) == 0 and empty()  # at once, then as before
+    print("typing notices: shown, hidden, shown again: OK")
+if O["typing_call"]: typing_test()
+else: print("typing notices cannot be hidden in this version")
+
+def small_button():
+    b = R(ARG[1]); at = lambda o, f: struct.unpack(f, mu.mem_read(b + o, struct.calcsize(f)))[0]
+    return element(("account", shared(b + 0x1b8 + 8), shared(b + 0x1e0), icons[at(0x33a, "<H")], at(0x33c, "B"), at(0x350, "B"), at(0x357, "B"), q(b + 0x2e8), q(b + 0x2f0)))
+
+# ---- small buttons above the server list. Discord's own code makes the divs and writes the styles; the list itself is replaced.
+def top_test():
+    handlers[B + O["btn_any"]] = small_button; list_ = alloc(0x88); call(B + O["div_new"], list_, B + O["page_loc"]); native = bytes(mu.mem_read(list_, 0x88))
+    draw = B + O["rail_call"] + 5 + struct.unpack("<i", old_rail)[0]; got = []
+    def rail(): got.append([R(r) for r in ARG[1:]]); mu.mem_write(R(ARG[0]), native); return R(ARG[0])
+    handlers[draw] = rail
+    def style(d, o, f): return struct.unpack(f, mu.mem_read(q(struct.unpack_from("<Q", d, 8)[0] + 0x448) + o, struct.calcsize(f)))
+    def kids(d):  # up to two children are stored in the div itself
+        n = struct.unpack_from("<Q", d, 0x80)[0]; n, data = (n, d[0x40:0x80]) if n <= 2 else (struct.unpack_from("<Q", d, 0x48)[0], None)
+        if data is None: data = bytes(mu.mem_read(struct.unpack_from("<Q", d, 0x40)[0], n * 0x20))
+        return [seen[struct.unpack_from("<Q", data, i * 0x20)[0]] for i in range(n)]
+    def show():  # element 0 would be a null pointer, which means no child
+        seen[:] = [None]; got.clear(); o = alloc(0x88); sp = STACK + 0x180000; mu.reg_write(UC_X86_REG_RSP, sp)
+        for r, v in zip(ARG, (o, 0x11, 0x22, 0x33)): mu.reg_write(r, v)
+        mu.emu_start(B + O["rail_call"], B + O["rail_call"] + 5, count=5000000)
+        assert R(UC_X86_REG_RIP) == B + O["rail_call"] + 5 and R(UC_X86_REG_RSP) == sp and R(UC_X86_REG_RAX) == o and got == [[0x11, 0x22, 0x33]]; return bytes(mu.mem_read(o, 0x88))
+    def add(l, icon, danger): p, n = text(l); return call(E["t_top_add"], p, n, icons.index(icon), danger) & 0xffffffff
+    assert show() == native and seen == [None]  # no button: Discord's own list
+    disp, direc = (struct.unpack("<I", mu.mem_read(B + O[n] + 0x31, 4))[0] for n in ("page_flex", "page_col")); just = struct.unpack("<I", mu.mem_read(B + O["div_center"] + 0x25, 4))[0]
+    size = struct.unpack("<I", mu.mem_read(B + O["div_full"] + 0x30, 4))[0]; full = lambda d: style(d, size, "<IfIf") == (2, 1.0, 2, 1.0)
+    a = add("Read \u00e9", "DoubleCheckmark", 0); assert a >> 31 == 1
+    out = show(); lines = kids(out); assert full(out) and style(out, disp, "B") == style(out, direc, "B") == (1,) and len(lines) == 2
+    top, rest = lines; assert kids(rest) == [native] and full(rest) and style(rest, size + 0x18, "<If") == (0, 0.0)  # the list, whole, below
+    assert style(top, disp, "B") == (1,) and style(top, just, "B") == (4,) and not full(top); (b,) = kids(top); assert b[2:7] == ("Read \u00e9", "DoubleCheckmark", 1, 0, 8)
+    def click(e): call(q(e[8] + 0x28), e[7] + 16, 0, 0, 0); return call(E["t_clicked"]) & 0xffffffff
+    assert click(b) == a; p, n = text("Sure?"); assert call(E["t_account_update"], a, p, n, icons.index("CircleQuestion"), 1) & 255 == 1
+    (z,) = kids(kids(show())[0]); assert z[2:7] == ("Sure?", "CircleQuestion", 1, 0, 3) and z[1] != b[1] and click(z) == a
+    more = [add("n%d" % i, "Star", 0) for i in range(6)]; assert sum(map(bool, more)) == 3
+    lines = kids(show()); assert [len(kids(x)) for x in lines] == [2, 2, 1] and [click(k) for x in lines[:2] for k in kids(x)] == [a, *more[:3]] and kids(lines[2]) == [native]
+    if O["row_append"]: assert call(E["t_account_add"], p, n, 0, 0) & 0xffffffff not in (0, a, *more) and [len(kids(x)) for x in kids(show())] == [2, 2, 1]; call(E["t_account_remove"], more[2] + 1)
+    for i in (a, *more[:3]): call(E["t_account_remove"], i)
+    assert show() == native; del handlers[draw]; print("top of the server list: one small button, look, click, two per line, 4 at most, list untouched: OK")
+if O["rail_call"]: top_test()
+else: print("no small buttons above the server list for this version")
+
 # ---- buttons next to the microphone. Discord's own code makes the component, the row of buttons and the buttons.
 def account_test():
     # the name of a component is a String: Discord's allocator is Windows' heap
@@ -323,10 +435,7 @@ def account_test():
     handlers[B + O["row_child"]] = lambda: log.append(("child", R(ARG[0]), R(ARG[1]))) or R(ARG[0])
     def push(): parts.append(bytes(mu.mem_read(R(ARG[1]), 0x168))); log.append(("component", R(ARG[0]))); return R(ARG[0])
     handlers[B + O["node_push"]] = push
-    def button():
-        b = R(ARG[1]); at = lambda o, f: struct.unpack(f, mu.mem_read(b + o, struct.calcsize(f)))[0]
-        return element(("account", shared(b + 0x1b8 + 8), shared(b + 0x1e0), icons[at(0x33a, "<H")], at(0x33c, "B"), at(0x350, "B"), at(0x357, "B"), q(b + 0x2e8), q(b + 0x2f0)))
-    handlers[B + O["btn_any"]] = button
+    handlers[B + O["btn_any"]] = small_button
     def draw_row():
         log.clear(); parts.clear(); mu.reg_write(UC_X86_REG_RSP, STACK + 0x180000)
         mu.reg_write(UC_X86_REG_RCX, ROW); mu.reg_write(UC_X86_REG_RDX, MIC)

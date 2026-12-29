@@ -75,6 +75,17 @@ namespace bp
         // Buttons next to the microphone one. Optional too: row_append is 0 without them.
         uint32_t row_append = 0, row_child = 0;                 // call that adds the microphone to the row: (row, node) -> row
         uint32_t node_new = 0, node_component = 0, node_push = 0; // (), (out, key, length, Rc<dyn Fn>, table, node), (node, component)
+        // "X is typing...". Optional too: typing_call is 0 without it.
+        uint32_t typing_call = 0, typing_due = 0; // call that decides whether to tell the others, and the function it calls
+        // "Mark as read", for servers. Optional too: read_send is 0 without it.
+        uint32_t read_now = 0, read_collect = 0;  // (client) -> time ; (out, client, { ids, count, &time }, location)
+        uint32_t read_notify = 0, read_send = 0;  // (client, out + 0x18) ; (client, entries, count)
+        uint32_t read_free = 0;                   // (entries)
+        uint32_t read_map = 0, read_entry = 0;    // hash table of the servers in the locked state, size of its entries
+        // Small buttons above the server list. Optional too: rail_call is 0 without it.
+        uint32_t rail_call = 0;                                     // draws the whole list: (out: a div, ...)
+        uint32_t div_full = 0, div_min = 0, div_fixed = 0;          // styles, (out, div): 100% wide and high ; may shrink to 0 ; never shrinks
+        uint32_t div_center = 0, div_pad = 0;                       // centers its children ; (out, div, pixels): space above and below
         std::vector<std::string> icons;
     };
 
@@ -122,6 +133,21 @@ namespace bp
                 o = p;
             else
                 std::swap(err_, account_err_);
+            p = o;
+            if (typing(p))
+                o = p;
+            else
+                std::swap(err_, typing_err_);
+            p = o;
+            if (reading(p))
+                o = p;
+            else
+                std::swap(err_, reading_err_);
+            p = o;
+            if (top(p))
+                o = p;
+            else
+                std::swap(err_, top_err_);
             return true;
         }
         const std::string &error() const { return err_; }
@@ -135,6 +161,9 @@ namespace bp
         // same thing for the activity setting, and for the buttons next to the microphone one
         const std::string &activity_error() const { return activity_err_; }
         const std::string &account_error() const { return account_err_; }
+        const std::string &typing_error() const { return typing_err_; }
+        const std::string &reading_error() const { return reading_err_; }
+        const std::string &top_error() const { return top_err_; }
 
     private:
         struct Section
@@ -146,7 +175,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_;
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -1065,6 +1094,209 @@ namespace bp
             o.row_append = add[0];
             return true;
         }
+        // "X is typing...": one function is told about every change of the text, and asks another one whether the others must
+        // know now. When the text is empty, that one forgets the last notice and answers no: that is what we want too.
+        bool typing(Offsets &o)
+        {
+            const auto m = scan("0F B6 85 ?? ?? 00 00 48 81 C1 ?? ?? 00 00 48 89 5C 24 28 88 44 24 20 44 89 FA 4D 89 F0 E8 ?? ?? ?? ?? 90 49 89 C7 49 89 D6");
+            if (m.size() != 1)
+                return fail("typing: " + count(m));
+            const uint32_t call = m[0] + 29, due = rel(call, 1, 5), f = function(call);
+            // (state, forced, text, length, ...): not forced and nothing in the text, or forced and no length -> forget, answer no
+            const auto a = scan("56 48 83 EC 20 48 89 CE 84 D2 74 ?? 4D 85 C9 74 ??", due, due + 17);
+            if (a.size() != 1)
+                return fail("typing: unexpected arguments");
+            const uint32_t none = due + 17 + get<int8_t>(due + 16);
+            if (scan("48 C7 06 00 00 00 00 83 7E 10 01 75 ?? 48 C7 46 10 00 00 00 00 EB ??", none, none + 23).size() != 1)
+                return fail("typing: unexpected state");
+            for (uint32_t end : {none + 13 + get<int8_t>(none + 12), none + 23 + get<int8_t>(none + 22)})
+                if (scan("31 C0 48 83 C4 20 5E C3", end, end + 8).size() != 1)
+                    return fail("typing: unexpected answer");
+            // the notice: at least 8 seconds after the last one, valid for 10
+            if (scan("49 81 F9 40 1F 00 00", none, none + 0xa0).size() != 1 || scan("48 81 C1 10 27 00 00", none, none + 0xa0).size() != 1)
+                return fail("typing: unexpected delays");
+            // what follows a yes comes from typing.rs, and starts a task that sends the request with this address
+            const auto yes = scan("41 F6 C7 01 0F 84", call, call + 0x120);
+            // tested in two places, a no leads to the end from both
+            if (!f || yes.size() != 2 || rel(yes[0] + 4, 2, 6) != rel(yes[1] + 4, 2, 6))
+                return fail("typing: answer not used as expected: " + count(yes));
+            const uint32_t skip = rel(yes[1] + 4, 2, 6);
+            int files = 0;
+            std::vector<uint32_t> tasks;
+            for (uint32_t x = yes[1]; x < skip && skip - yes[1] < 0x400; x++)
+            {
+                if (get<uint8_t>(x + 1) != 0x8d || (get<uint8_t>(x + 2) & 0xc7) != 5)
+                    continue;
+                const uint32_t to = rel(x, 3, 7);
+                files += location(to).ends_with("client/src\\ops\\typing.rs");
+                const uint64_t run = get<uint64_t>(to + 24) - base_;
+                if (get<uint64_t>(to + 16) != 8 || run > 0xffffffff || !at(run) || function((uint32_t)run) != run)
+                    continue;
+                for (uint32_t y = (uint32_t)run; y < run + 0x1000 && function(y) == run; y++)
+                    if (get<uint8_t>(y + 1) == 0x8d && (get<uint8_t>(y + 2) & 0xc7) == 5 && named(y, std::string_view("\n/channels/\xc0\x07/typing\0", 21)))
+                    {
+                        tasks.push_back(x);
+                        break;
+                    }
+            }
+            if (files < 2 || tasks.size() != 1)
+                return fail("typing: request: " + std::to_string(files) + ", " + count(tasks));
+            o.typing_call = call, o.typing_due = due;
+            return true;
+        }
+        // "Mark as read" on a server. Five menus and shortcuts do the same thing, inlined: find what is unread in a list of
+        // servers, refresh the interface, then queue the requests. We do the same with every server of the account.
+        bool reading(Offsets &o)
+        {
+            if (!o.act_set)
+                return fail("mark as read: needs the account");
+            const auto m = scan("E8 ?? ?? ?? ?? 90 48 8D 8D ?? ?? ?? ?? 48 89 01 48 8B 85 ?? ?? ?? ?? 48 8B 90 ?? ?? ?? ?? 0F 10 80 ?? ?? ?? ?? "
+                                "4C 8D 85 ?? ?? ?? ?? 41 0F 11 00 49 89 48 10 4C 8D 0D ?? ?? ?? ?? 48 89 E9 E8 ?? ?? ?? ?? 90 48 8B 45 10 48 89 85 ?? ?? ?? ?? "
+                                "0F 10 45 00 0F 29 85 ?? ?? ?? ?? 48 8B 45 28 48 8D 95 ?? ?? ?? ?? 48 89 42 10 0F 10 45 18 0F 29 02 48 8B 85 ?? ?? ?? ?? "
+                                "48 8B 88 ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 8B 85 ?? ?? ?? ?? 48 8B 88 ?? ?? ?? ?? 48 8B 95 ?? ?? ?? ?? 4C 8B 85 ?? ?? ?? ?? "
+                                "E8 ?? ?? ?? ?? 90 48 8D 8D ?? ?? ?? ?? 48 8B 71 10 E8");
+            if (m.size() < 3)
+                return fail("mark as read: " + count(m));
+            for (uint32_t x : m)
+            {
+                const uint32_t f[5] = {rel(x, 1, 5), rel(x + 62, 1, 5), rel(x + 126, 1, 5), rel(x + 160, 1, 5), rel(x + 177, 1, 5)};
+                const uint32_t out = get<uint32_t>(x + 86); // where the entries are: capacity, pointer, count
+                if (!location(rel(x + 52, 3, 7)).ends_with("client/src\\ops\\read_states.rs") || get<uint32_t>(x + 149) != out + 8 ||
+                    get<uint32_t>(x + 156) != out + 16 || get<uint32_t>(x + 169) != out)
+                    return fail("mark as read: unexpected list");
+                if (o.read_send && (f[0] != o.read_now || f[1] != o.read_collect || f[2] != o.read_notify || f[3] != o.read_send || f[4] != o.read_free))
+                    return fail("mark as read: two ways to do it");
+                o.read_now = f[0], o.read_collect = f[1], o.read_notify = f[2], o.read_send = f[3], o.read_free = f[4];
+            }
+            // entries are 24 bytes; the state starts 0x10 bytes after the lock, as for every setting
+            const auto a = scan("49 8B 1F 4D 8B 77 08 49 8B 47 10 49 8B 54 24 18 48 83 C2 10", o.read_collect, o.read_collect + 0x60);
+            const auto b = scan("48 8D 4D ?? 49 89 D8 4D 89 F1 E8", o.read_collect, o.read_collect + 0xa0);
+            if (a.size() != 1 || b.size() != 1)
+                return fail("mark as read: unexpected arguments");
+            const uint32_t pick = rel(b[0] + 10, 1, 5);
+            const auto last = scan("E8 ?? ?? ?? ?? 90 48 8D 4D ?? BA 08 00 00 00 41 B8 18 00 00 00 E8", pick, pick + 0x260);
+            const auto first = scan("48 8D 4D ?? 48 8D 55 ?? E8", pick, pick + 0x80);
+            if (last.size() != 1 || first.size() != 1)
+                return fail("mark as read: unexpected selection");
+            // The ids we give are looked up in the table of the servers. Two functions do it, for the channels and for the welcome
+            // questions: they must agree on where it is. { groups, mask, room left, count, hash keys }
+            const uint32_t end = rel(last[0], 1, 5), chain = rel(first[0] + 8, 1, 5);
+            const auto c = scan("48 83 BF ?? ?? 00 00 00 74", end, end + 0x520), d = scan("49 8B B4 24 ?? ?? 00 00 49 8B 8C 24 ?? ?? 00 00", end, end + 0x520),
+                       e = scan("48 69 F8 ?? ?? 00 00 48 8D 14 3E 48 81 C2", end, end + 0x520);
+            const auto g = scan("48 89 D1 E8", chain, chain + 0x40);
+            if (c.size() != 1 || d.size() != 1 || e.size() != 1 || g.size() != 1)
+                return fail("mark as read: servers: " + count(c) + ", " + count(d) + ", " + count(e) + ", " + count(g));
+            const uint32_t next = rel(g[0] + 3, 1, 5);
+            const auto h = scan("49 8B 57 50 4C 8B 00 48 8D 4D ?? E8", next, next + 0x90);
+            if (h.size() != 1)
+                return fail("mark as read: channels of a server: " + count(h));
+            const uint32_t find = rel(h[0] + 11, 1, 5);
+            const auto i = scan("48 83 BA ?? ?? 00 00 00 0F 84", find, find + 0x80), j = scan("48 8B B7 ?? ?? 00 00 48 8B 97 ?? ?? 00 00", find, find + 0x80),
+                       k = scan("4C 69 F1 ?? ?? 00 00", find, find + 0x100);
+            const uint32_t map = get<uint32_t>(d[0] + 4), size = get<uint32_t>(e[0] + 3);
+            if (i.size() != 1 || j.size() != 1 || k.size() != 1 || get<uint32_t>(j[0] + 3) != map || get<uint32_t>(j[0] + 10) != map + 8 ||
+                get<uint32_t>(i[0] + 3) != map + 0x18 || get<uint32_t>(k[0] + 3) != size)
+                return fail("mark as read: the servers are not where expected");
+            if (get<uint32_t>(d[0] + 12) != map + 8 || get<uint32_t>(c[0] + 3) != map + 0x18 || get<int32_t>(e[0] + 14) != -(int32_t)size)
+                return fail("mark as read: two tables of servers");
+            // the id is at the start of an entry
+            const uint32_t same = rel(e[0] + 22, 1, 5);
+            if (get<uint8_t>(e[0] + 22) != 0xe8 || scan("48 8B 01 48 3B 02 0F 94 C0 C3", same, same + 10).size() != 1)
+                return fail("mark as read: unexpected ids");
+            o.read_map = map, o.read_entry = size;
+            return true;
+        }
+        // Small buttons above the server list. The function that draws the list returns a div: we put it in another one, below
+        // our buttons. The styles we need are small functions; what they write is checked against the names that gpui gives
+        // to these fields when it prints a style.
+        bool top(Offsets &o)
+        {
+            if (!o.theme_call || !o.btn_new || !o.page_loc)
+                return fail("top buttons: need the server list and the button component");
+            const uint32_t draw = function(o.theme_call);
+            const Section *t = section(".text");
+            std::vector<uint32_t> from;
+            for (uint32_t i = 0; i + 5 <= t->rsize; i++)
+                if (f_[t->raw + i] == 0xe8 && called(t->rva + i) == draw)
+                    from.push_back(t->rva + i);
+            if (!draw || from.size() != 1)
+                return fail("top buttons: server list: " + count(from));
+            // draw(out, view, ...) ; ... ; copy of out, 0x88 bytes like every div
+            const uint32_t c = from[0];
+            if (scan("48 8D 4D A0 4C 8D 4D ?? 48 89 FA 49 89 D8 E8", c - 14, c + 1).size() != 1 ||
+                scan("48 8D 55 A0 41 B8 88 00 00 00 E8", c, c + 0x60).size() != 1)
+                return fail("top buttons: unexpected call");
+            // it is the "rail" div that is returned: new div, then its name
+            int named_rail = 0;
+            for (uint32_t x : scan("4C 8D 05 ?? ?? ?? ?? 48 8D 8D ?? ?? ?? ?? 48 8D 95 ?? ?? ?? ?? 41 B9 04 00 00 00", draw, draw + 0x4000))
+                named_rail += named(x, "rail");
+            if (named_rail != 1)
+                return fail("top buttons: name of the list: " + std::to_string(named_rail));
+
+            // printing a style: "lea r9, [rsi + field] ; ... ; lea rdx, name ; ... ; mov r8d, length"
+            const auto print = scan("4C 8D 8E ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8 0F 00 00 00 E8");
+            uint32_t refine = 0, justify = 0;
+            for (uint32_t x : print)
+                if (named(x + 19, "justify_content"))
+                {
+                    if (refine)
+                        return fail("top buttons: two kinds of styles");
+                    refine = function(x), justify = get<uint32_t>(x + 3);
+                }
+            if (!refine)
+                return fail("top buttons: no style names");
+            auto field = [&](std::string_view name) -> uint32_t
+            {
+                uint32_t r = 0;
+                for (uint32_t x : scan("4C 8D 8E ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8", refine, refine + 0xc00))
+                    if (get<uint32_t>(x + 33) == name.size() && named(x + 19, name))
+                        r = r ? ~0u : get<uint32_t>(x + 3);
+                return r;
+            };
+            const uint32_t display = field("display"), direction = field("flex_direction"), size = field("size"), least = field("min_size"),
+                           shrink = field("flex_shrink"), padding = field("padding");
+            for (uint32_t f : {display, direction, size, least, shrink, padding})
+                if (!f || f > 0x400)
+                    return fail("top buttons: unknown style field");
+            // the styles we already use must agree with these names
+            if (get<uint32_t>(o.page_flex + 0x31) != display || get<uint32_t>(o.page_col + 0x31) != direction)
+                return fail("top buttons: names do not match the known styles");
+
+            // the setters: same frame, the style is found by one function, one write, then the div is copied to out
+            auto hex = [](uint32_t v)
+            {
+                char s[13];
+                snprintf(s, sizeof s, "%02X %02X %02X %02X ", v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24);
+                return std::string(s);
+            };
+            const std::string frame = "55 56 48 83 EC 38 48 8D 6C 24 30 48 C7 45 00 FE FF FF FF 48 89 CE 48 89 55 F8 48 89 D1 E8 ?? ?? ?? ?? 90 ",
+                              copy = "41 B8 88 00 00 00 48 89 F1 48 8B 55 F8 E8";
+            uint32_t style = 0;
+            auto setter = [&](const std::string &sig, uint32_t get_style)
+            {
+                for (uint32_t x : scan(sig.c_str()))
+                {
+                    uint32_t s = rel(x + get_style, 1, 5);
+                    if (get<uint8_t>(s) == 0xe9) // one jump away for some copies
+                        s = rel(s, 1, 5);
+                    if (!style && scan("48 8B 01 48 85 C0 74 06 80 78 10 00 74 ?? 48 8B 41 08 48 8B 80 48 04 00 00 48 83 C4 28 C3", s, s + 0x30).size() == 1)
+                        style = s;
+                    if (style && s == style)
+                        return x;
+                }
+                return 0u;
+            };
+            o.div_full = setter(frame + "48 B9 02 00 00 00 00 00 80 3F 48 89 88 " + hex(size) + "48 89 88 " + hex(size + 8) + copy, 29);
+            o.div_min = setter(frame + "48 C7 80 " + hex(least + 8) + "00 00 00 00 " + copy, 29);
+            o.div_fixed = setter(frame + "48 C7 80 " + hex(shrink) + "01 00 00 00 " + copy, 29);
+            o.div_center = setter(frame + "C6 80 " + hex(justify) + "04 " + copy, 29);
+            o.div_pad = setter("55 56 48 83 EC 48 48 8D 6C 24 40 0F 29 75 F0 48 C7 45 E8 FE FF FF FF 66 0F 6F F2 48 89 CE 48 89 55 E0 48 89 D1 E8 ?? ?? ?? ?? 90 "
+                               "66 0F 7E F1 48 C1 E1 20 48 89 88 " + hex(padding) + "48 89 88 " + hex(padding + 16) + "41 B8 88 00 00 00", 37);
+            if (!o.div_full || !o.div_min || !o.div_fixed || !o.div_center || !o.div_pad)
+                return fail("top buttons: unknown styles");
+            o.rail_call = c;
+            return true;
+        }
         // file of a core::panic::Location
         std::string_view location(uint32_t rva) const { return str(get<uint64_t>(rva), get<uint64_t>(rva + 8)); }
     };
@@ -1083,11 +1315,14 @@ namespace bp
                                 X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd) X(btn_new) X(btn_any) X(div_new) X(div_push) \
                                     X(act_session) X(act_client) X(act_id) X(act_second) X(act_lock) X(act_unlock) X(act_state) X(act_read) X(act_key) X(act_set) \
                                     X(page_mods) X(page_mods_label) X(page_mods_case) X(page_mods_load) X(page_load) X(page_mods_section) X(page_menu_lea) \
-                                    X(row_append) X(row_child) X(node_new) X(node_component) X(node_push)
+                                    X(row_append) X(row_child) X(node_new) X(node_component) X(node_push) \
+                                    X(typing_call) X(typing_due) \
+                                    X(read_now) X(read_collect) X(read_notify) X(read_send) X(read_free) X(read_map) X(read_entry) \
+                                    X(rail_call) X(div_full) X(div_min) X(div_fixed) X(div_center) X(div_pad)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 8\n";
+        std::string s = "betterphoenix 11\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -1100,11 +1335,11 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 8\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 11\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();
-        for (size_t p = 15; p < s.size();)
+        for (size_t p = s.find('\n'); p < s.size();)
         {
             size_t e = s.find('\n', p), sp = s.find(' ', p);
             if (e == std::string::npos)

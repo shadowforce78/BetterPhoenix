@@ -20,10 +20,10 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for typing |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
-| `src/core/account.cpp` | buttons next to the microphone, and the *Share my activity* setting |
+| `src/core/account.cpp` | buttons next to the microphone, the *Share my activity* setting, and marking servers as read |
 | `src/core/element.hpp` | layout of Discord's own elements, shared by the two files above |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
 | `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text and buttons |
@@ -192,6 +192,40 @@ reads. The setting is read every second, because it can change elsewhere. Writes
 
 The API is deliberately limited to this setting. Giving mods a way to write any setting would let them change who can
 contact the user, for example.
+
+**Above the server list.** One function draws the whole list and returns a `div`. Its only call is patched: `hook_rail` calls
+it, then returns another `div`, a column with our small buttons first and Discord's list below, in the height that is
+left. The list is not modified. Without buttons, nothing is added at all.
+
+The layout uses five of Discord's small style functions. Each one writes a single field, so the locator checks which one:
+gpui can print a style, and that code pairs each field with its name (`justify_content`, `padding`...).
+
+## Typing notices
+
+Discord calls one function each time the text of a message changes. It asks another one whether the others must be told
+now: at most every 8 seconds, for a notice that lasts 10. That second call is the only patch. A stub looks at one byte in
+the cave: 0, it goes on to Discord's function; 1, it does the same but says that the text is empty. Discord then forgets
+its last notice and sends nothing, exactly as when the user clears the text. Nothing is blocked after the fact, and the
+first notice after turning it off goes out normally.
+
+The locator follows the answer up to the request: the code after a "yes" must come from `client/src/ops/typing.rs`, and
+start a task that uses the address `/channels/…/typing`. The byte is 1 as long as one running mod asks for it.
+
+## Marking servers as read
+
+No patch here: `servers_read` calls the four functions that *Mark As Read* calls in the menu of a server, in the same order,
+on the interface thread and between two messages. The first one takes a list of servers, finds what is unread in them and
+updates Discord's state. The second one refreshes the interface. The third one queues the requests: Discord removes the
+duplicates and sends them by groups of 100 itself. The last one frees the list.
+
+Discord does this for one server or for a folder. We give it all of them. Their numbers are copied from the hash table of
+the servers, with the lock that Discord uses to read it. The code that looks for an entry in that table tells its place,
+and the size of its entries. If the number of entries found is not the one that the table announces, nothing is done.
+
+The locator needs at least three menus or shortcuts that contain the same sequence with the same functions. It then
+follows the list down to the two functions that look for a server by its number, and they must agree on the table.
+
+It cannot be undone, so the engine refuses it outside of a click, whatever the mod does.
 
 ## Finding addresses
 

@@ -5,18 +5,23 @@
 // The buttons: the row at the bottom left is built in one function, which adds the microphone to it. hook_append adds ours
 // just before. The row is not made of gpui elements, but takes "components": a name, and a closure that returns an element.
 //
+// Above the server list: the whole list is drawn by one function that returns a div. hook_rail puts it in another one, with
+// our buttons first. The list itself is not touched: it only gets less height.
+//
 // As in ui.cpp, what Discord may point to is never modified nor freed once published.
 #include "account.hpp"
 #include "element.hpp"
+#include <algorithm>
 #include <atomic>
 #include <vector>
 
 namespace
 {
 bp::Offsets g_o;
+uint32_t g_rail; // draws the server list
 uint64_t g_base;
 bp::Cave *g_cave;
-bool g_activity, g_buttons;
+bool g_activity, g_buttons, g_top, g_servers;
 std::atomic<void (*)(uint32_t)> g_sink;
 
 struct Item
@@ -24,7 +29,7 @@ struct Item
     uint32_t id;
     std::string label;
     uint16_t icon;
-    bool danger;
+    bool danger, top;
 };
 std::vector<Item> g_items; // mod thread
 uint32_t g_serial;
@@ -49,7 +54,7 @@ struct Row // Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>
     size_t count;
     Shown items[kMaxAccountButtons];
 };
-std::atomic<const Row *> g_row;
+std::atomic<const Row *> g_row, g_top_row;
 
 template <class F> F fn(uint32_t rva) { return (F)(g_base + rva); }
 
@@ -74,7 +79,7 @@ SharedString leak(const std::string &text)
     memcpy(p, s.c_str(), s.size() + 1);
     return {0x18, p, s.size()};
 }
-void publish()
+void publish(bool top)
 {
     auto *r = (Row *)calloc(1, sizeof(Row));
     if (!r)
@@ -83,9 +88,10 @@ void publish()
     r->strong = r->weak = 1ll << 40, r->self = r;
     r->key = leak("bp-account-" + version);
     for (const Item &i : g_items)
-        r->items[r->count++] = {leak("bp-account-" + version + "-" + std::to_string(i.id)), leak(i.label), i.icon, i.danger,
+        if (i.top == top)
+            r->items[r->count++] = {leak("bp-account-" + version + "-" + std::to_string(i.id)), leak(i.label), i.icon, i.danger,
                                 new Handler{1ll << 40, 1ll << 40, i.id}};
-    g_row.store(r, std::memory_order_release);
+    (top ? g_top_row : g_row).store(r, std::memory_order_release);
 }
 
 // ---- called by Discord
@@ -97,6 +103,22 @@ void clicked(const uint32_t *button, void *, void *, void *)
 void dropped(void *) {}
 void *const g_click_table[6] = {(void *)&dropped, (void *)8, (void *)8, (void *)&clicked, (void *)&clicked, (void *)&clicked};
 
+void add_button(Div *parent, const Shown &b, uint8_t size)
+{
+    const ElementId id{2, b.id, 0};
+    RawButton raw;
+    Element e;
+    fn<NewButtonFn>(g_o.btn_new)(&raw, &id, &b.label);
+    const void *table = g_click_table;
+    memcpy(raw.bytes + RawButton::kClick, &b.handler, 8);
+    memcpy(raw.bytes + RawButton::kClickTable, &table, 8);
+    memcpy(raw.bytes + RawButton::kIcon, &b.icon, 2);
+    raw.bytes[RawButton::kIconOnly] = 1;
+    raw.bytes[RawButton::kSize] = size;
+    raw.bytes[RawButton::kLook] = b.danger ? RawButton::kLookDangerSoft : RawButton::kLookIcon;
+    fn<ButtonAnyFn>(g_o.btn_any)(&e, &raw);
+    fn<PushFn>(g_o.div_push)(parent, &e);
+}
 void *draw(void *out, const Row *const *self, void *, void *)
 {
     const Row *r = *self;
@@ -105,22 +127,7 @@ void *draw(void *out, const Row *const *self, void *, void *)
     fn<StyleFn>(g_o.page_flex)(&row, &t);
     fn<GapFn>(g_o.page_gap)(&t, &row, 8); // like the row itself
     for (size_t i = 0; i < r->count; i++)
-    {
-        const Shown &b = r->items[i];
-        const ElementId id{2, b.id, 0};
-        RawButton raw;
-        Element e;
-        fn<NewButtonFn>(g_o.btn_new)(&raw, &id, &b.label);
-        const void *table = g_click_table;
-        memcpy(raw.bytes + RawButton::kClick, &b.handler, 8);
-        memcpy(raw.bytes + RawButton::kClickTable, &table, 8);
-        memcpy(raw.bytes + RawButton::kIcon, &b.icon, 2);
-        raw.bytes[RawButton::kIconOnly] = 1;
-        raw.bytes[RawButton::kSize] = 1; // 32 pixels, like its neighbours
-        raw.bytes[RawButton::kLook] = b.danger ? RawButton::kLookDangerSoft : RawButton::kLookIcon;
-        fn<ButtonAnyFn>(g_o.btn_any)(&e, &raw);
-        fn<PushFn>(g_o.div_push)(&t, &e);
-    }
+        add_button(&t, r->items[i], 1); // 32 pixels, like its neighbours
     return fn<AnyFn>(g_o.page_any)(out, &t);
 }
 void *const g_draw_table[6] = {(void *)&dropped, (void *)8, (void *)8, (void *)&draw, (void *)&draw, (void *)&draw};
@@ -141,6 +148,54 @@ void *hook_append(void *row, void *microphone)
     }
     return fn<void *(*)(void *, void *)>(g_o.row_child)(row, microphone);
 }
+
+// A div and its styles. Each style takes the div and gives it back.
+struct Box
+{
+    Div div;
+    Box() { fn<NewDivFn>(g_o.div_new)(&div, (const void *)(g_base + g_o.page_loc)); }
+    Box &style(uint32_t rva)
+    {
+        Div t;
+        fn<StyleFn>(rva)(&t, &div);
+        return div = t, *this;
+    }
+    Box &style(uint32_t rva, float pixels)
+    {
+        Div t;
+        fn<GapFn>(rva)(&t, &div, pixels);
+        return div = t, *this;
+    }
+    Box &child(Div *d)
+    {
+        Element e;
+        fn<AnyFn>(g_o.page_any)(&e, d);
+        return fn<PushFn>(g_o.div_push)(&div, &e), *this;
+    }
+};
+using RailFn = void *(*)(Div *out, void *, void *, void *);
+void *hook_rail(Div *out, void *view, void *model, void *context)
+{
+    const RailFn original = fn<RailFn>(g_rail);
+    const Row *r = g_top_row.load(std::memory_order_acquire);
+    if (!r || !r->count)
+        return original(out, view, model, context);
+    Div rail;
+    original(&rail, view, model, context);
+    Box all, list;
+    all.style(g_o.page_flex).style(g_o.page_col).style(g_o.div_full);
+    for (size_t i = 0; i < r->count; i += 2) // two per line: the list is 72 pixels wide
+    {
+        Box line;
+        line.style(g_o.page_flex).style(g_o.div_center).style(g_o.div_fixed).style(g_o.page_gap, 4).style(g_o.div_pad, 4);
+        for (size_t k = i; k < i + 2 && k < r->count; k++)
+            add_button(&line.div, r->items[k], 0); // 24 pixels
+        all.child(&line.div);
+    }
+    all.child(&list.style(g_o.div_full).style(g_o.div_min).child(&rail).div); // the height that is left
+    *out = all.div;
+    return out;
+}
 } // namespace
 
 void account_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
@@ -148,6 +203,13 @@ void account_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
     g_o = o, g_base = base, g_cave = cave;
     g_activity = o.act_set && o.theme_rail && o.page_loc;
     g_buttons = o.row_append && o.btn_new && o.page_loc;
+    if ((g_top = o.rail_call && o.btn_new && o.page_loc))
+    {
+        int32_t to; // where the call goes: read before it is patched
+        memcpy(&to, (const void *)(base + o.rail_call + 1), 4);
+        g_rail = o.rail_call + 5 + (uint32_t)to;
+    }
+    g_servers = g_activity && o.read_send && o.read_map;
 }
 
 bool activity_known() { return g_activity; }
@@ -177,27 +239,89 @@ bool activity_write(bool shared)
     return true;
 }
 
+bool servers_known() { return g_servers; }
+int servers_read()
+{
+    const uint64_t app = g_servers ? free_app() : 0;
+    const uint8_t *account = app ? session(app) : nullptr;
+    if (!account)
+        return -1;
+    const uint8_t *client = account + g_o.act_client;
+    const void *where = (const void *)(g_base + g_o.page_loc);
+
+    // ids of the servers, copied while Discord cannot change them. Its table: { groups, mask, room left, count }, one byte per
+    // place with its highest bit set when the place is empty, and the entries backwards before these bytes.
+    std::vector<uint64_t> ids;
+    uint64_t guard[8] = {};
+    fn<void *(*)(void *, const void *, const void *)>(g_o.act_lock)(guard, client, where);
+    uint64_t t[4];
+    memcpy(t, (const void *)(guard[0] + 0x10 + g_o.read_map), sizeof t);
+    const uint8_t *groups = (const uint8_t *)t[0];
+    const bool sound = groups && t[1] < 0x10000 && !(t[1] & (t[1] + 1)) && t[3] <= t[1]; // an empty table has a mask of 0
+    for (uint64_t i = 0; sound && t[3] && i <= t[1]; i++)
+        if (!(groups[i] & 0x80))
+        {
+            uint64_t id;
+            memcpy(&id, groups - (i + 1) * g_o.read_entry, 8);
+            ids.push_back(id);
+        }
+    fn<void (*)(void *)>(g_o.act_unlock)(guard);
+    if (!sound || ids.size() != t[3])
+        return -1;
+    if (ids.empty())
+        return 0;
+
+    // same steps as "Mark as read" in the menu of a server or of a folder
+    struct List
+    {
+        uint64_t capacity;
+        void *items;
+        uint64_t count;
+    } out[4] = {}; // entries, then what changed for the interface
+    const uint64_t now = fn<uint64_t (*)(const void *)>(g_o.read_now)(client);
+    const struct
+    {
+        const uint64_t *ids;
+        uint64_t count;
+        const uint64_t *now;
+    } what{ids.data(), ids.size(), &now};
+    fn<void *(*)(void *, const void *, const void *, const void *)>(g_o.read_collect)(out, client, &what, where);
+    const int count = (int)out[0].count;
+    fn<void (*)(const void *, void *)>(g_o.read_notify)(client, &out[1]); // frees it
+    fn<void (*)(const void *, const void *, uint64_t)>(g_o.read_send)(client, out[0].items, out[0].count);
+    fn<void (*)(void *)>(g_o.read_free)(&out[0]);
+    return count;
+}
+
 bool account_has_buttons() { return g_buttons; }
-uint32_t account_add(const std::string &label, uint16_t icon, bool danger)
+bool top_has_buttons() { return g_top; }
+uint32_t account_add(const std::string &label, uint16_t icon, bool danger, bool top)
 {
     static uint32_t last;
-    if (!g_buttons || g_items.size() >= kMaxAccountButtons)
+    const auto used = std::count_if(g_items.begin(), g_items.end(), [&](const Item &i) { return i.top == top; });
+    if (!(top ? g_top : g_buttons) || (size_t)used >= (top ? kMaxTopButtons : kMaxAccountButtons))
         return 0;
-    g_items.push_back({0x80000000u | (++last & 0x7fffffff), label, icon, danger});
-    publish();
+    g_items.push_back({0x80000000u | (++last & 0x7fffffff), label, icon, danger, top});
+    publish(top);
     return g_items.back().id;
 }
 bool account_update(uint32_t button, const std::string &label, uint16_t icon, bool danger)
 {
     for (Item &i : g_items)
         if (i.id == button)
-            return i.label = label, i.icon = icon, i.danger = danger, publish(), true;
+            return i.label = label, i.icon = icon, i.danger = danger, publish(i.top), true;
     return false;
 }
 void account_remove(uint32_t button)
 {
-    if (std::erase_if(g_items, [&](const Item &i) { return i.id == button; }))
-        publish();
+    for (size_t i = 0; i < g_items.size(); i++)
+        if (g_items[i].id == button)
+        {
+            const bool top = g_items[i].top;
+            g_items.erase(g_items.begin() + i);
+            return publish(top);
+        }
 }
 void account_on_click(void (*sink)(uint32_t)) { g_sink = sink; }
 uint64_t account_hook() { return g_buttons ? (uint64_t)&hook_append : 0; }
+uint64_t top_hook() { return g_top ? (uint64_t)&hook_rail : 0; }

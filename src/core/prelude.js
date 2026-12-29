@@ -16,12 +16,12 @@
 
     class Button {
         #id; #label; #icon; #danger; #onClick;
-        constructor({ label, icon = 'PuzzlePiece', danger = false, onClick } = {}, account = false) {
+        constructor({ label, icon = 'PuzzlePiece', danger = false, onClick } = {}, place = 0) {
             this.#label = String(label ?? '');
             this.#icon = String(icon);
             this.#danger = Boolean(danger);
             this.#onClick = fn(onClick, 'onClick');
-            this.#id = N.addButton(this.#label, this.#icon, account, this.#danger);
+            this.#id = N.addButton(this.#label, this.#icon, place, this.#danger);
             buttons.set(this.#id, this);
         }
         get label() { return this.#label; }
@@ -79,6 +79,24 @@
         onChange(f) { fn(f, 'onChange'); const w = { f }; watchers.add(w); return () => { watchers.delete(w); }; },
     };
 
+    const typing = {
+        get hidden() { return N.typing(); },
+        setHidden(value) {
+            if (typeof value !== 'boolean') throw new TypeError('setHidden needs true or false');
+            N.hideTyping(value);
+        },
+    };
+
+    let waiting = [];
+    const servers = {
+        markAllRead() {
+            return new Promise((resolve, reject) => {
+                N.markRead(); // throws when refused
+                waiting.push({ resolve, reject });
+            });
+        },
+    };
+
     let nextTimer = 1;
     const timer = repeat => (f, ms = 0, ...args) => {
         fn(f, 'le rappel');
@@ -103,18 +121,28 @@
         mod: Object.freeze(info.mod),
         ui: Object.freeze({
             addServerButton: options => new Button(options),
-            addAccountButton: options => new Button(options, true),
+            addAccountButton: options => new Button(options, 1),
+            addTopButton: options => new Button(options, 2),
             icons: Object.freeze(info.icons),
         }),
         effects: Object.freeze({
             rain({ image, count = 40, size = 60 } = {}) { N.rain(String(image ?? ''), count | 0, size | 0); },
         }),
         activity: Object.freeze(activity),
+        typing: Object.freeze(typing),
+        servers: Object.freeze(servers),
         storage: Object.freeze(storage),
     }));
 
     return Object.freeze({
         click: id => Button.click(id),
+        marked(count) {
+            const all = waiting;
+            waiting = [];
+            for (const w of all)
+                if (count === 0xffffffff) w.reject(new Error('Discord did not let us mark the servers as read'));
+                else w.resolve(count);
+        },
         async activity() {
             const now = N.activity();
             // one failing handler must not stop the others
