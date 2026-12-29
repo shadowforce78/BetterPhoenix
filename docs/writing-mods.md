@@ -5,7 +5,7 @@ patching.
 
 ## Your first mod
 
-Create `mods/hello/` with two files. The folder name is the mod's id: lowercase letters, digits, `-` and `_`, 40
+Click **Open mods folder** in BetterPhoenix, and create `hello/` there with two files. (From a copy of the repository, use its `mods` folder and `python tools/build.py --dev`.) The folder name is the mod's id: lowercase letters, digits, `-` and `_`, 40
 characters at most.
 
 `mod.json`:

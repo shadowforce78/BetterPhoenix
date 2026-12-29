@@ -14,20 +14,35 @@ drawn on the GPU by native code. BetterPhoenix patches that code in memory and g
 
 Windows 10 or later, 64-bit.
 
-1. Download the latest zip from the Releases page and extract it anywhere.
-2. Open Discord.
-3. Run `BetterPhoenix.exe`. Buttons added by mods appear at the very bottom of the server list, or next to the microphone button.
-4. Open the user settings: the **BetterPhoenix** tab, at the bottom of the list, shows the version. The **Mods** tab below it enables and disables mods. The **Themes** tab creates, downloads, edits, enables and disables themes.
+1. Download `BetterPhoenixSetup.exe` from the newest release on the Releases page.
+2. Run it and click **Install**. It downloads the latest version from GitHub. That is all: mods are now in Discord every time it starts.
+3. In Discord's user settings, the **BetterPhoenix** tab, at the bottom of the list, shows the version. The **Mods** tab below it enables and disables mods. The **Themes** tab creates, downloads, edits, enables and disables themes.
 
-Nothing on disk is changed in Discord's folder. Restarting Discord removes everything, so run `BetterPhoenix.exe` again
-after a restart, or keep it running in the background:
+BetterPhoenix is copied to `%LOCALAPPDATA%\BetterPhoenix`, for your account only and without administrator rights.
+`BetterPhoenixSetup.exe` can then be deleted. To open the window again, look for BetterPhoenix in the Start menu:
+
+- **Check for updates** looks at the releases on GitHub, betas included, and installs the newest one when you ask for it. The mods that
+  come with BetterPhoenix are replaced; yours, your themes and your settings are not, and a disabled mod stays disabled. To change an
+  included mod, copy it to a folder with another name first.
+- **Open mods folder** is where to put more mods.
+- **Uninstall** removes everything, and asks whether to keep your mods, themes and settings.
+
+Nothing on disk is changed in Discord's folder. A small program without a window starts with your Windows session, waits for
+Discord, and puts the mods in its memory a few seconds after it opens. An update of Discord does not remove BetterPhoenix. If
+the new version is not supported yet, Discord starts without mods and a notification says so.
+
+Once installed, the window asks GitHub for the list of releases when it opens. The program in the background never uses the network.
 
 | Command | What it does |
 |---|---|
-| `BetterPhoenix.exe` | installs into the running Discord, or waits for it to open |
-| `BetterPhoenix.exe --watch` | stays open and reinstalls every time Discord starts |
+| `BetterPhoenix.exe` | opens the window |
+| `BetterPhoenix.exe --install` | installs the files of the zip that are next to it, without downloading anything |
+| `BetterPhoenix.exe --dev` | puts the mods next to it in Discord, until Discord is restarted |
+| `BetterPhoenix.exe --watch` | the program in the background |
 | `BetterPhoenix.exe --check` | only tells whether the installed Discord version is supported |
 | `BetterPhoenix.exe --theme <link or file>` | imports a BetterDiscord theme |
+
+In PowerShell, add `| Out-Host` after a command to wait for its answer.
 
 The executable is not signed, so Windows or an antivirus may show a warning.
 
@@ -73,17 +88,31 @@ For BetterDiscord themes, the colours and the background picture are applied. Ph
 
 ## Troubleshooting
 
-Look at `betterphoenix.log`, next to the executable. It is cleared each time Discord is modded.
+Look at `betterphoenix.log`, in `%LOCALAPPDATA%\BetterPhoenix`. It is cleared each time Discord is modded.
 
-- **The version is not supported**: Discord was updated and its code changed too much. Nothing was installed. Please
+- **The version is not supported**: Discord was updated and its code changed too much, so it starts without mods. Look for an update, or
   open an issue with the full output of `BetterPhoenix.exe --check`.
 - **The settings tabs are missing**: this version of Discord changed its settings code. Mods still work.
 - **A theme does nothing**: `betterphoenix.log` tells how many colours were found in it, and must then say `theme applied`. With a Nitro gradient theme,
   switch to one of the four standard themes.
 - **A button is missing**: switch to another server so that Discord redraws the list, then check the log for errors.
-- **Discord crashes**: restart it, it comes back unmodified. Disable your mods one by one to find the cause.
+- **Discord crashes**: disable your mods one by one to find the cause. Without the **Mods** tab, put `_` in front of the names of their
+  folders. When Discord crashes twice in a row right after the mods started, BetterPhoenix stops putting them until you click
+  **Start** in its window or restart Windows.
 
-The program's messages and its log are currently in French.
+The log is still partly in French.
+
+## Try your changes
+
+```
+python tools/build.py --dev
+```
+
+This builds what changed, then puts the `mods` folder of the repository in Discord. Nothing is installed: quit Discord completely, open it
+again, and it has no mods. Save a file of a mod and it reloads by itself; after a change in the C++ code, run the command again and restart Discord when
+it asks for it.
+
+An installed BetterPhoenix is paused, so that it does not put its own mods back. To turn it back on, open its window and click **Start**, or restart Windows.
 
 ## Build
 
@@ -94,13 +123,14 @@ pip install ziglang
 python tools/build.py
 ```
 
-On Windows, `build.bat` does the same. Quit Discord first if it is modded, because the DLL is locked while it runs. The
+On Windows, `build.bat` does the same. The
 build also works from Linux.
 
 | Command | What it does |
 |---|---|
 | `python tools/build.py --test` | runs the mod engine and theme tests, without Discord |
-| `python tools/build.py --package 1.0.0` | builds, then creates the release zip in `dist/` |
+| `python tools/build.py --dev` | puts the mods of the repository in Discord until it is restarted |
+| `python tools/build.py --package 1.0.0` | builds, then creates the files of a release in `dist/` |
 
 Nothing runs on GitHub when you push: run the tests locally before you do. To publish a release, create it on GitHub
 (**Releases → Draft a new release**) with a tag such as `v1.0.0`, and tick **Set as a pre-release** for a beta. Once it

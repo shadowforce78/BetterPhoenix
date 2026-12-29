@@ -18,7 +18,10 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 
 | File | Role |
 |---|---|
-| `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
+| `src/loader/main.cpp` | commands, waits for Discord, runs the locator, loads the DLL, downloads updates and themes |
+| `src/loader/window.cpp` | the window and its four buttons |
+| `src/loader/setup.cpp` | copies BetterPhoenix to the user's folder, starts it with Windows, removes it |
+| `src/common/release.hpp` | which release is the newest |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
 | `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for the menu of a member, one for the menu of a channel, one for the lines above the microphone, one for typing, two for long messages |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
@@ -51,6 +54,22 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 
 Before writing anything, the DLL checks the build identifiers and the original bytes at every place. If anything is
 unexpected, it changes nothing.
+
+## Installing and updating
+
+Everything goes to `%LOCALAPPDATA%\BetterPhoenix`, with one value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` and one shortcut in
+the Start menu. `version.txt` holds the installed version, and says that BetterPhoenix is installed.
+
+- **The watcher** is `BetterPhoenix.exe --watch`, started by Windows. It holds the mutex `Local\BetterPhoenix_watcher`, and ends when the event
+  `Local\BetterPhoenix_watcher_stop` is set. It gives up after two crashes of Discord within a minute of the mods starting.
+- **Files in use** can be renamed but not replaced: they become `*.old-*`, deleted at the next start. When uninstalling, they go to the temporary folder.
+- **Mods**: `tools/build.py` puts the names of the mods of the archive in the executable. Only those are replaced, in `_name` if the user disabled them.
+  Other mods, `themes` and `data` are copied at the first install only, if the executable was used from a folder of BetterPhoenix, and never replaced.
+- **The installer and the updates** are the same code. `BetterPhoenixSetup.exe` is a copy of `BetterPhoenix.exe`, which needs no other file. It reads the list of releases from GitHub, takes the newest `BetterPhoenix-<version>.zip` whose tag is `v<version>` and which has a `.sha256`
+  file, checks the hash, extracts it, then runs `--install` from the new version and opens its window with `--updated`. Every release must keep these
+  names and these two commands. A build without a version (`dev`) is never updated.
+- **`--dev`** stops the watcher, waits for a Discord without mods, puts those of its own folder in it and ends. Nothing is written outside of that folder.
+- The hash finds a damaged download. It does not protect against someone who controls the GitHub account: the files are not signed.
 
 ## How a button exists
 
@@ -405,6 +424,8 @@ Python with `pefile` and `capstone` is enough. Scanning the 330 MB of code is mu
 | `tests/host_test.cpp` | mod engine: isolation, limits, timers, storage, reload | yes |
 | `tests/css_test.cpp` | theme files: colours, cascade, variables, damaged files, `@import`, theme editor | yes |
 | `tests/split_test.cpp` | where long messages are cut, on chosen and random texts | yes |
+| `tests/release_test.cpp` | order of the versions, choice of the update | yes |
+| `tests/setup_test.cpp` | install, update with files in use, uninstall, in a temporary folder | yes, on Windows |
 | `tests/locate_test.cpp` | address search on a real executable | no |
 | `tests/emulate.py` | compiled buttons, settings tab (clicks included), theme and activity code against Discord's own code, in the Unicorn emulator | no |
 

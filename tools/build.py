@@ -1,16 +1,18 @@
 """Builds BetterPhoenix. Works on Windows and Linux; used by build.bat and by GitHub Actions.
 
     python tools/build.py                    build BetterPhoenix.exe and betterphoenix.dll
+    python tools/build.py --dev              build if needed, then put this folder's mods in Discord until it is restarted
     python tools/build.py --test             build and run the mod engine and theme tests (no Discord needed)
-    python tools/build.py --package 1.2.0    build, then write dist/BetterPhoenix-1.2.0.zip and its SHA-256
+    python tools/build.py --package 1.2.0    build, then write the files of a release in dist/
 
 Needs Python 3.9+ and Zig: `pip install ziglang`, or `zig` on the PATH.
 """
-import argparse, concurrent.futures, hashlib, importlib.util, os, pathlib, re, shutil, subprocess, sys, zipfile
+import argparse, concurrent.futures, hashlib, importlib.util, os, pathlib, re, shutil, subprocess, sys, time, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILD, DIST = ROOT / "build", ROOT / "dist"
 QJS = [ROOT / "third_party" / "quickjs" / f"{n}.c" for n in ("quickjs", "libregexp", "libunicode", "dtoa")]
+OUTPUTS = [ROOT / "BetterPhoenix.exe", ROOT / "betterphoenix.dll"]
 WINDOWS = os.name == "nt"
 TARGET = ["-target", "x86_64-windows-gnu"]
 CXX = ["-std=c++20", "-Wall", "-Wextra", "-Wno-missing-field-initializers"]
@@ -40,6 +42,21 @@ def embed_prelude():
     (core / "prelude.inc").write_bytes(text.encode())
 
 
+def resources():
+    """Icon and manifest of BetterPhoenix.exe -> build/app.rc"""
+    BUILD.mkdir(exist_ok=True)
+    (BUILD / "app.rc").write_text('1 ICON "../src/loader/app.ico"\n1 24 "../src/loader/app.manifest"\n', encoding="utf-8")
+    return BUILD / "app.rc"
+
+
+def official_mods():
+    """Mods of the archive: an update replaces them, and never touches the others."""
+    return "-DBP_MODS=\"" + ",".join(sorted(p.parent.name for p in (ROOT / "mods").glob("*/mod.json") if p.parent.name[0] != "_")) + "\""
+
+
+SETUP_LIBS = ["-lole32", "-luuid", "-lshell32", "-lbcrypt", "-ladvapi32"]
+
+
 def quickjs(compiler, flags, folder):
     """QuickJS is slow to compile and rarely changes: objects are reused while they are newer than the sources."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -53,8 +70,43 @@ def quickjs(compiler, flags, folder):
     return objects
 
 
+def make_room():
+    """The DLL is locked while a Discord started with --dev uses it: Windows lets it be renamed, not replaced."""
+    old = BUILD / "old"
+    old.mkdir(parents=True, exist_ok=True)
+    for f in old.glob("*.in-use"):
+        try:
+            f.unlink()
+        except OSError:
+            pass  # still in use: next time
+    for f in OUTPUTS:
+        try:
+            f.unlink(missing_ok=True)
+        except PermissionError:
+            f.rename(old / f"{f.name}.{time.time_ns()}.in-use")
+
+
+def up_to_date():
+    sources = [f for d in ("src", "third_party") for f in (ROOT / d).rglob("*") if f.is_file() and f.name != "prelude.inc"]
+    return all(o.exists() for o in OUTPUTS) and min(o.stat().st_mtime for o in OUTPUTS) > max(f.stat().st_mtime for f in sources)
+
+
+def dev():
+    if not WINDOWS:
+        sys.exit("--dev needs Windows and Discord")
+    if not up_to_date():
+        build()
+    program = subprocess.Popen([str(ROOT / "BetterPhoenix.exe"), "--dev"], cwd=ROOT)
+    try:
+        sys.exit(program.wait())
+    except KeyboardInterrupt:  # it was waiting for Discord
+        program.kill()
+        sys.exit("stopped")
+
+
 def build(version=None):
     embed_prelude()
+    make_room()
     flags = [*TARGET, "-O2", "-s"]
     objects = quickjs([*zig(), "cc"], [*flags, "-DNDEBUG"], BUILD / "release")
     src, cxx = ROOT / "src", [*zig(), "c++", *flags, *CXX, "-DUNICODE", "-D_UNICODE"]
@@ -63,7 +115,9 @@ def build(version=None):
     run(*cxx, "-shared", "-o", ROOT / "betterphoenix.dll",
         *(src / "core" / f for f in ("dllmain.cpp", "ui.cpp", "page.cpp", "account.cpp", "details.cpp", "member.cpp", "split.cpp", "theme.cpp", "css.cpp", "glass.cpp", "dialogs.cpp", "manager.cpp", "host.cpp", "media.cpp", "effects.cpp")), *objects,
         "-luser32", "-lgdi32", "-lole32", "-lwindowscodecs", "-ld3d11", "-ldcomp", "-ldwmapi", "-lcomdlg32", "-lshell32")
-    run(*cxx, "-municode", "-o", ROOT / "BetterPhoenix.exe", src / "loader" / "main.cpp", "-luser32", "-lwinhttp")
+    run(*cxx, "-municode", "-o", ROOT / "BetterPhoenix.exe", "-Wl,--subsystem,windows", official_mods(),
+        *(src / "loader" / f for f in ("main.cpp", "window.cpp", "setup.cpp")), resources(),
+        "-luser32", "-lgdi32", "-lgdiplus", "-ldwmapi", "-lcomctl32", "-lwinhttp", *SETUP_LIBS)
     for junk in ("betterphoenix.lib", "betterphoenix.pdb", "BetterPhoenix.pdb"):
         (ROOT / junk).unlink(missing_ok=True)
 
@@ -71,8 +125,9 @@ def build(version=None):
 def test():
     embed_prelude()
     core = ROOT / "src" / "core"
-    tests = {"host_test": ["host.cpp"], "css_test": ["css.cpp"], "split_test": ["split.cpp"]}
+    tests = {"host_test": ["host.cpp"], "css_test": ["css.cpp"], "split_test": ["split.cpp"], "release_test": []}
     if WINDOWS:
+        tests["setup_test"] = ["../loader/setup.cpp"]
         objects = quickjs([*zig(), "cc"], [*TARGET, "-O2", "-s", "-DNDEBUG"], BUILD / "release")
         compiler, libs = [*zig(), "c++", *TARGET, "-O1", *CXX], []
     else:  # sanitizers catch memory errors that would crash Discord
@@ -83,7 +138,8 @@ def test():
     def one(name):
         out = BUILD / (name + (".exe" if WINDOWS else ""))
         run(*compiler, "-o", out, ROOT / "tests" / f"{name}.cpp", *(core / f for f in tests[name]),
-            *(objects if name == "host_test" else []), *libs)
+            *(objects if name == "host_test" else []), *libs,
+            *(["-municode", "-DBP_MODS=\"one,two\"", *SETUP_LIBS] if name == "setup_test" else []))
         run(out, timeout=120)
 
     with concurrent.futures.ThreadPoolExecutor() as pool:
@@ -106,14 +162,18 @@ def package(version):
             z.write(ROOT / "LICENSE", "BetterPhoenix/LICENSE")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     pathlib.Path(f"{archive}.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
+    shutil.copyfile(ROOT / "BetterPhoenix.exe", DIST / "BetterPhoenixSetup.exe")  # enough alone: it downloads the zip
     print(f"{archive.relative_to(ROOT)}  {archive.stat().st_size / 1e6:.1f} MB\n{digest}")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--test", action="store_true", help="build and run the mod engine and theme tests")
+    p.add_argument("--dev", action="store_true", help="put this folder's mods in Discord until it is restarted")
     p.add_argument("--package", metavar="VERSION", help="build and create the release archive")
     a = p.parse_args()
+    if a.dev:
+        dev()
     if a.test:
         test()
     if a.package or not a.test:

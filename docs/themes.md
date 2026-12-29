@@ -33,7 +33,7 @@ If Discord changed its button code, the tab only shows the list. The commands an
 With a link:
 
 ```
-BetterPhoenix.exe --theme https://example.com/my.theme.css
+%LOCALAPPDATA%\BetterPhoenix\BetterPhoenix.exe --theme https://example.com/my.theme.css
 ```
 
 The link must lead to the file itself. The page of a file on GitHub works too. The command downloads the theme and the
