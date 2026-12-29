@@ -180,6 +180,13 @@ bool theme_scan(const fs::path &folder, std::vector<ThemeInfo> &found, const std
             css.apply(t, g_names, (const uint32_t *)(g_original + at), (uint32_t *)(glass + at), true);
             i.direct = std::max(i.direct, r.direct), i.mapped = std::max(i.mapped, r.mapped);
         }
+        // what its card shows, enabled or not
+        const auto *dark = (const uint32_t *)(g_original + kDark * (size_t)g_o.theme_size + kHeader);
+        std::vector<uint32_t> own(dark, dark + g_names.size());
+        css.apply(kDark, g_names, dark, own.data());
+        for (auto [name, to] : {std::pair{"background-brand", &i.accent}, {"background-base-lower", &i.background}, {"text-default", &i.text}})
+            if (const auto n = std::lower_bound(g_names.begin(), g_names.end(), std::string_view(name)); n != g_names.end() && *n == name)
+                *to = own[n - g_names.begin()] >> 8;
         if (const std::string url = css.picture(); !url.empty())
             if (fs::path p = picture(folder, i, url, i.picture); i.enabled && !p.empty())
                 shown = std::move(p);

@@ -12,6 +12,7 @@ struct ThemeInfo
     std::string file, name, version, author;
     bool enabled = true; // false: the name of the file starts with "_"
     int direct = 0, mapped = 0; // colours changed, see Css::Result
+    uint32_t accent = 0x5865f2, background = 0x1a1a1e, text = 0xdfe0e2; // 0xRRGGBB, with Discord's dark theme
     std::string picture;        // what became of its picture, for the user; empty without one
 };
 

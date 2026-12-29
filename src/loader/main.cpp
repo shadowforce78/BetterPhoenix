@@ -183,6 +183,8 @@ namespace
                         say("No small buttons above the server list for this version: %s", l.top_error().c_str());
                     if (!l.panel_error().empty())
                         say("No lines above the microphone for this version: %s", l.panel_error().c_str());
+                    if (!l.card_error().empty())
+                        say("No cards in the settings tabs for this version: %s", l.card_error().c_str());
                     if (!l.menu_error().empty())
                         say("No permissions in the menu of a member for this version: %s", l.menu_error().c_str());
                     if (!l.channel_menu_error().empty())

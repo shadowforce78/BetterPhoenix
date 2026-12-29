@@ -97,6 +97,8 @@ namespace bp
         uint32_t panel_call = 0, text_cut = 0; // adds the row of the account to the card ; (out, text): one line, then "..."
         uint32_t div_style = 0;                // (div) -> its style, and where each field is in it: a kind and a number
         uint32_t st_size = 0, st_least = 0, st_grow = 0, st_shrink = 0, st_basis = 0, st_padding = 0, st_align = 0;
+        // Colours of a div, for the cards of our tabs. Optional too: st_background is 0 without them. What a field holds is in box.hpp
+        uint32_t st_background = 0, st_border = 0, st_border_color = 0, st_radius = 0;
         // Permissions of a member, in the menu of a right click. Optional too: menu_call is 0 without it.
         uint32_t menu_call = 0, menu_rows = 0;                               // turns what the menu must have into rows: (out: Vec, entries, count, description, host, its table)
         uint32_t menu_grow = 0, menu_item = 0;                               // room for one more row: (Vec) ; how a row looks: (out, label, 0, 0)
@@ -188,6 +190,11 @@ namespace bp
             else
                 std::swap(err_, panel_err_);
             p = o;
+            if (cards(p))
+                o = p;
+            else
+                std::swap(err_, card_err_);
+            p = o;
             if (menu(p))
                 o = p;
             else
@@ -220,6 +227,7 @@ namespace bp
         const std::string &top_error() const { return top_err_; }
         const std::string &details_error() const { return details_err_; }
         const std::string &panel_error() const { return panel_err_; }
+        const std::string &card_error() const { return card_err_; }
         const std::string &menu_error() const { return menu_err_; }
         const std::string &channel_menu_error() const { return room_err_; }
         const std::string &split_error() const { return split_err_; }
@@ -234,7 +242,8 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_, panel_err_, menu_err_, room_err_, split_err_;
+        uint32_t style_print_ = 0; // prints every field of a style with its name, found by top()
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_, panel_err_, card_err_, menu_err_, room_err_, split_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -1315,6 +1324,7 @@ namespace bp
                         r = r ? ~0u : get<uint32_t>(x + 3);
                 return r;
             };
+            style_print_ = refine;
             const uint32_t display = field("display"), direction = field("flex_direction"), size = field("size"), least = field("min_size"),
                            shrink = field("flex_shrink"), padding = field("padding"), grow = field("flex_grow"), basis = field("flex_basis"),
                            align = field("align_items");
@@ -1412,6 +1422,73 @@ namespace bp
                 return fail("panels: unexpected end of a text");
             o.text_cut = cut[0];
             o.panel_call = add[0] + 6;
+            return true;
+        }
+        // Backgrounds, borders and round corners of our cards. The fields have a name in the code that prints a style, and the
+        // functions Discord uses for its own cards must write them the way box.hpp does.
+        bool cards(Offsets &o)
+        {
+            if (!o.div_style || !o.div_center || !o.btn_new || !style_print_)
+                return fail("cards: need the styles and the buttons");
+            auto field = [&](std::string_view name) -> uint32_t
+            {
+                uint32_t r = 0;
+                for (uint32_t x : scan("4C 8D 8E ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8", style_print_, style_print_ + 0xc00))
+                    if (get<uint32_t>(x + 33) == name.size() && named(x + 19, name))
+                        r = r ? ~0u : get<uint32_t>(x + 3);
+                return r;
+            };
+            const uint32_t back = field("background"), width = field("border_widths"), color = field("border_color"), radius = field("corner_radii");
+            for (uint32_t f : {back, width, color, radius})
+                if (!f || f > 0x400)
+                    return fail("cards: unknown style field");
+            auto hex = [](uint32_t v)
+            {
+                char s[13];
+                snprintf(s, sizeof s, "%02X %02X %02X %02X ", v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24);
+                return std::string(s);
+            };
+            // one colour: kind 0, then the colour, then nothing up to the end of the 0x48 bytes
+            const std::string plain = "48 C7 80 " + hex(back) + "00 00 00 00 41 0F 10 00 0F 11 80 " + hex(back + 8) + "0F 57 C0 0F 11 80 " + hex(back + 0x18) +
+                                      "0F 11 80 " + hex(back + 0x28) + "0F 11 80 " + hex(back + 0x38);
+            // the colour of a border comes after a 1; its four widths, and the four corners, are pixels: kind 0
+            const std::string line = "C7 80 " + hex(color) + "01 00 00 00 41 0F 10 00 0F 11 80 " + hex(color + 4);
+            const std::string thin = "0F ?? 05 ?? ?? ?? ?? 0F 11 80 " + hex(width) + "0F 11 80 " + hex(width + 16);
+            std::string round;
+            for (int i = 0; i < 4; i++)
+                round += "C7 80 " + hex(radius + 8 * i) + "00 00 00 00 F3 0F 11 B0 " + hex(radius + 8 * i + 4);
+            bool pixel = false;
+            for (uint32_t x : scan(thin.c_str()))
+            {
+                const uint32_t v = rel(x, 3, 7);
+                pixel |= get<uint64_t>(v) == 0x3f80000000000000 && get<uint64_t>(v + 8) == 0x3f80000000000000;
+            }
+            if (scan(plain.c_str()).empty() || scan(line.c_str()).empty() || scan(round.c_str()).empty() || !pixel)
+                return fail("cards: unexpected styles");
+            // a gradient is kind 1: its angle at +0x18, then two colours with their position at +0x1c and +0x30
+            int gradients = 0;
+            for (uint32_t x : scan("48 83 EC 58 8B 01 4C 8D 05 ?? ?? ?? ?? 49 63 04 80 4C 01 C0 FF E0"))
+            {
+                const uint32_t table = rel(x + 6, 3, 7), one = table + get<int32_t>(table + 4);
+                for (uint32_t k : scan("48 8D 41 18 4C 8D 41 1C 48 83 C1 30", one, one + 12))
+                    for (uint32_t s : scan("4C 8D 05 ?? ?? ?? ??", k, k + 0x50))
+                        gradients += str(base_ + rel(s, 3, 7), 16) == "\x0fLinearGradient(";
+            }
+            if (gradients != 1)
+                return fail("cards: gradients: " + std::to_string(gradients));
+            // a text says which colour it wants at +0x2d8, one of the theme or, with 10, the one at +0x2dc. The code that draws it
+            // reads both, and 10 skips the reading of the theme
+            int texts = 0;
+            for (uint32_t x : scan("8B BE D8 02 00 00 8B B6 DC 02 00 00"))
+                for (uint32_t j : scan("4C 8D 05 ?? ?? ?? ?? 49 63 14 90 4C 01 C2 FF E2", x, x + 0x80))
+                {
+                    const uint32_t table = rel(j, 3, 7), first = table + get<int32_t>(table), ten = table + get<int32_t>(table + 40);
+                    texts += first > x && first < x + 0x100 && get<uint16_t>(first) == 0x348b && ten == first + 3;
+                    break;
+                }
+            if (texts != 1)
+                return fail("cards: colours of a text: " + std::to_string(texts));
+            o.st_background = back, o.st_border = width, o.st_border_color = color, o.st_radius = radius;
             return true;
         }
         // The menu of a right click on a member. Discord first writes down what it must have, with the ids of the server and of the
@@ -1872,7 +1949,7 @@ namespace bp
                                                             X(rail_call) X(div_full) X(div_min) X(div_fixed) X(div_center) X(div_pad)                                                                                \
                                                                 X(tip_lea) X(tip_table) X(tip_client) X(tip_server) X(srv_owner) X(srv_boosts) X(srv_locale) X(srv_members) X(srv_joined)                            \
                                                                     X(srv_roles) X(srv_channels) X(chan_map) X(chan_get) X(chan_type) X(user_map) X(user_get)                                                        \
-                                                                        X(panel_call) X(text_cut) X(div_style) X(st_size) X(st_least) X(st_grow) X(st_shrink) X(st_basis) X(st_padding) X(st_align)                  \
+                                                                        X(panel_call) X(text_cut) X(div_style) X(st_size) X(st_least) X(st_grow) X(st_shrink) X(st_basis) X(st_padding) X(st_align) X(st_background) X(st_border) X(st_border_color) X(st_radius)                  \
                                                                             X(menu_call) X(menu_rows) X(menu_grow) X(menu_item) X(menu_guild) X(menu_user) X(srv_people) X(person_size) X(person_id) X(person_roles) \
                                                                                 X(role_size) X(role_name) X(role_perms) X(role_pos)                                                                                  \
                                                                                     X(room_call) X(room_clean) X(room_id) X(room_app) X(chan_guild) X(chan_parent) X(chan_rules) \
@@ -1880,7 +1957,7 @@ namespace bp
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 17\n";
+        std::string s = "betterphoenix 18\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -1893,7 +1970,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 17\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 18\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

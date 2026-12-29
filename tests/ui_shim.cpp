@@ -53,6 +53,54 @@ X void t_page_themes()
                           {bp::kTextTitle, "One"}, {bp::kTextSmall, "by me"}, {0, "", {{"Delete", "delete", "one.css", PageButton::kDanger}}}});
 }
 X void t_page_mods() { page_set(kTabMods, {{bp::kTextHeading, "Mods"}, {bp::kTextTitle, "Salmon"}, {0, "", {{"Disable", "mod-off", "saumons"}}}}); }
+// Cards as dllmain.cpp and manager.cpp make them
+X void t_page_cards()
+{
+    std::vector<uint8_t> taken;
+    std::vector<PageLine> v;
+    PageCard top;
+    top.shape = PageCard::kBanner, top.title = "Mods", top.from = 0x4752c4, top.to = 0xa21caf, top.pill = "3 of 5 running";
+    top.text = "Turn them on and off as you like. Changes apply right away, and are kept for next time.";
+    v.push_back({0, "", {}, top});
+    v.push_back({0, "", {{"Open the folder", "mods-folder", ""}}});
+    auto mod = [&](const char *id, const char *name, const char *text, PageCard::State s, const char *pill)
+    {
+        PageCard c = mod_card(id, name, taken);
+        c.about = "v1.0.0 by SaumonDeLuxe", c.text = text, c.state = s, c.pill = pill;
+        v.push_back({0, "", {{s == PageCard::kOff ? "Enable" : "Disable", s == PageCard::kOff ? "mod-on" : "mod-off", id, s == PageCard::kOff ? PageButton::kPrimary : PageButton::kSecondary}}, c});
+    };
+    mod("game-activity-toggle", "Game Activity Toggle", "A button next to the microphone that shows or hides the game you are playing.", PageCard::kOn, "Running");
+    mod("_invisible-typing", "Invisible Typing", "Others do not see when you are typing. A button next to the microphone turns it on and off.", PageCard::kOff, "Disabled");
+    mod("music-controls", "Music Controls", "What Spotify is playing, above your microphone, with buttons for the previous track, pause and the next track. Works with other players too.", PageCard::kOn, "Running");
+    mod("read-all", "Read All", "Stopped by an error: betterphoenix.log says which one.", PageCard::kWrong, "Error");
+    mod("saumons", "\xc3\xa9t\xc3\xa9 et saumons !", "Un bouton qui fait pleuvoir des saumons sur Discord.", PageCard::kOn, "Running");
+    page_set(kTabMods, v);
+
+    v.clear();
+    top.title = "Themes", top.pill = "", top.from = 0xbe185d, top.to = 0xc2410c, top.text = "Create your own, or add one made for BetterDiscord: its colours and its background picture are applied.";
+    v.push_back({0, "", {}, top});
+    v.push_back({0, "", {{"Create a theme", "create", "", PageButton::kPrimary}, {"Add from a link", "link", ""}, {"Add a file", "file", ""}, {"Open the folder", "folder", ""}}});
+    auto theme = [&](const char *file, const char *name, const char *text, bool on, uint32_t accent, uint32_t background, uint32_t ink)
+    {
+        PageCard c;
+        c.title = name, c.about = "v7.0.1 by ClearVision Team", c.text = text, c.state = on ? PageCard::kOn : PageCard::kOff, c.pill = on ? "Enabled" : "";
+        c.preview = true, c.accent = accent, c.background = background, c.ink = ink;
+        v.push_back({0, "", {{on ? "Disable" : "Enable", on ? "off" : "on", file, on ? PageButton::kSecondary : PageButton::kPrimary}, {"Edit", "edit", file}, {"Delete", "delete", file, PageButton::kDangerSoft}}, c});
+    };
+    theme("clearvision.css", "ClearVision V7", "214 colours changed, picture shown.", true, 0x2780e6, 0x101318, 0xdfe0e2);
+    theme("_rose.css", "Rose", "", false, 0xe11d74, 0x2a1020, 0xffe4f0);
+    theme("_light.css", "Paper", "", false, 0xc2410c, 0xf6f1e7, 0x2b2620);
+    auto row = [&](const char *title, const char *about, std::vector<PageButton> b, bool tile, uint32_t color)
+    {
+        PageCard c;
+        c.shape = PageCard::kRow, c.title = title, c.about = about, c.tile = tile, c.from = c.to = color;
+        v.push_back({0, "", std::move(b), c});
+    };
+    row("Accent", "#2780e6", {{"Choose", "color", "accent"}, {"Type a code", "code", "accent"}, {"Reset", "own", "accent"}}, true, 0x2780e6);
+    row("Background", "Colour of the theme", {{"Choose", "color", "background"}, {"Type a code", "code", "background"}}, true, 0x101318);
+    row("Picture behind Discord", "Picture of the theme", {{"Choose", "picture", ""}, {"No picture", "nopicture", ""}}, false, 0);
+    page_set(kTabThemes, v);
+}
 X const char *t_action() { return g_action.c_str(); }
 X void t_remove(uint32_t b) { ui_remove(b); }
 X const char *t_why() { return g_why.c_str(); }

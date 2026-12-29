@@ -216,7 +216,12 @@ std::vector<PageLine> about_themes(const std::vector<ThemeInfo> &themes, const s
 // content of the Mods tab
 std::vector<PageLine> about_mods(const std::vector<ModInfo> &mods, const std::string &problem)
 {
-    std::vector<PageLine> v{{bp::kTextHeading, "Mods"}, {bp::kTextBody, "Each folder in the mods folder is a mod. Changes apply right away, and are kept for next time."}};
+    PageCard top;
+    top.shape = PageCard::kBanner, top.title = "Mods", top.from = 0x4752c4, top.to = 0xa21caf;
+    top.text = "Turn them on and off as you like. Changes apply right away, and are kept for next time.";
+    const auto running = std::count_if(mods.begin(), mods.end(), [](auto &m) { return m.running; });
+    top.pill = std::to_string(running) + " of " + std::to_string(mods.size()) + " running";
+    std::vector<PageLine> v{{0, "", {}, top}};
     if (!problem.empty())
         v.push_back({bp::kTextBody, problem});
     if (page_has_buttons())
@@ -224,18 +229,27 @@ std::vector<PageLine> about_mods(const std::vector<ModInfo> &mods, const std::st
     else
         v.push_back({bp::kTextSmall, "Put _ in front of the name of a folder to disable a mod. Folder: " + folder(L"mods")});
     if (mods.empty())
-        v.push_back({bp::kTextTitle, "No mods yet"});
-    for (auto &m : mods)
     {
-        v.push_back({bp::kTextTitle, (m.name.empty() ? m.id : m.name) + (m.running ? " (enabled)" : "")});
-        if (!m.description.empty())
-            v.push_back({bp::kTextBody, m.description});
-        std::string about = m.version.empty() ? "" : "Version " + m.version;
-        if (!m.author.empty())
-            about += (about.empty() ? "By " : " by ") + m.author;
-        about += about.empty() ? "" : ". ";
-        v.push_back({bp::kTextSmall, about + (m.running ? "Running." : m.enabled ? "Stopped by an error, see betterphoenix.log." : "Disabled.")});
-        v.push_back({0, "", {{m.enabled ? "Disable" : "Enable", m.enabled ? "mod-off" : "mod-on", m.id, m.enabled ? PageButton::kSecondary : PageButton::kPrimary}}});
+        v.push_back({bp::kTextTitle, "No mods yet"});
+        v.push_back({bp::kTextBody, "Each folder in the mods folder is a mod."});
+    }
+    // By name: a mod must not move when it is turned off, which renames its folder
+    std::vector<const ModInfo *> list;
+    for (auto &m : mods)
+        list.push_back(&m);
+    auto name = [](const ModInfo *m) { return m->name.empty() ? m->id : m->name; };
+    std::stable_sort(list.begin(), list.end(), [&](auto *x, auto *y) { return _stricmp(name(x).c_str(), name(y).c_str()) < 0; });
+    std::vector<uint8_t> taken;
+    for (const ModInfo *m : list)
+    {
+        PageCard c = mod_card(m->id, name(m), taken);
+        c.about = m->version.empty() ? "" : "v" + m->version;
+        if (!m->author.empty())
+            c.about += (c.about.empty() ? "by " : " by ") + m->author;
+        c.text = m->running || !m->enabled ? m->description : "Stopped by an error: betterphoenix.log says which one.";
+        c.state = m->running ? PageCard::kOn : m->enabled ? PageCard::kWrong : PageCard::kOff;
+        c.pill = m->running ? "Running" : m->enabled ? "Error" : "Disabled";
+        v.push_back({0, "", {{m->enabled ? "Disable" : "Enable", m->enabled ? "mod-off" : "mod-on", m->id, m->enabled ? PageButton::kSecondary : PageButton::kPrimary}}, c});
     }
     return v;
 }

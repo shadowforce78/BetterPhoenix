@@ -19,6 +19,7 @@ struct alignas(16) Div
 };
 struct alignas(16) Text
 {
+    static constexpr size_t kInk = 0x2d8; // u32: which colour of the theme, or 10 for the one that follows
     uint8_t bytes[0x328];
 };
 struct alignas(16) Element // AnyElement

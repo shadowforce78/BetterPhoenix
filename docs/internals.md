@@ -33,7 +33,8 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 | `src/core/split.cpp` | sends a message that is too long in several ones |
 | `src/core/element.hpp` | layout of Discord's own elements, shared by the files that build some |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
-| `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text and buttons |
+| `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text, buttons and cards |
+| `src/core/box.hpp` | a `div` of Discord and its styles, for everything we draw |
 | `src/core/manager.cpp` | what the *Themes* tab shows, and what its buttons do |
 | `src/core/dialogs.cpp` | the small windows of the manager: text, colour, file |
 | `src/common/theme_edit.hpp` | the block that the theme editor writes in a `.css` file |
@@ -141,6 +142,24 @@ queues the click. The manager's own thread opens the windows, changes the files 
 reload does the rest. Downloads are done by `BetterPhoenix.exe --theme`, started without a window: the DLL has no network code.
 
 The buttons are optional too: without them, the tab only has text.
+
+The cards are ordinary `div`s. Discord's functions make the layout, and `box.hpp` writes the rest directly in the style of
+our own `div`, never in one of Discord's:
+
+| Field | Content |
+|---|---|
+| `background` | 0x48 bytes. Kind 0: a colour at +8. Kind 1, a linear gradient: angle at +0x18, then two times a colour and its position, at +0x1c and +0x30 |
+| `border_widths`, `corner_radii` | four lengths: kind 0 for pixels, then the number |
+| `border_color` | 1, then a colour |
+| colour of a text, at +0x2d8 | one of the theme (1 `text-strong`, 3 `text-muted`...), or 10 and the `0xRRGGBBAA` that follows |
+
+A colour in a style is four numbers from 0 to 1: hue, saturation, lightness, opacity. The locator reads where the fields are in
+the code that prints a style with their names, then checks that Discord's own functions write them this way, that the code
+that prints a background calls kind 1 `LinearGradient`, and that the drawing of a text handles 10 as expected. If anything
+differs, each card becomes the lines of text it stands for (`plain` in `page.cpp`).
+
+To see the cards without Discord, set `BP_CARDS=cards.json` and run `tests/emulate.py`: it writes the tree of elements with
+their styles.
 
 The tabs are optional. If any address of the first one is missing, they are all saved as zero, the loader says which step
 failed, and the buttons are installed without tabs. If only the second page is missing, the themes are listed in the first tab.

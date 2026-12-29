@@ -1,6 +1,6 @@
 """Execute le vrai code de Discord.exe et le vrai code des boutons ensemble, dans un emulateur.
 Usage : python tests/emulate.py Discord.exe offsets.txt ui_shim.dll      (pip install unicorn pefile)"""
-import json, re, struct, sys
+import colorsys, json, os, re, struct, sys
 import pefile
 from unicorn import *
 from unicorn.x86_const import *
@@ -119,7 +119,7 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "theme_lea1 theme_lea2 theme_lea3 theme_table theme_size theme_once theme_names theme_colors theme_json theme_json_size theme_skip theme_current "
          "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push "
          "act_session act_client act_id act_second act_lock act_unlock act_state act_read act_key act_set "
-         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad tip_lea tip_table tip_client tip_server srv_owner srv_boosts srv_locale srv_members srv_joined srv_roles srv_channels chan_map chan_get chan_type user_map user_get panel_call text_cut div_style st_size st_least st_grow st_shrink st_basis st_padding st_align "
+         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad tip_lea tip_table tip_client tip_server srv_owner srv_boosts srv_locale srv_members srv_joined srv_roles srv_channels chan_map chan_get chan_type user_map user_get panel_call text_cut div_style st_size st_least st_grow st_shrink st_basis st_padding st_align st_background st_border st_border_color st_radius "
          "menu_call menu_rows menu_grow menu_item menu_guild menu_user srv_people person_size person_id person_roles role_size role_name role_perms role_pos "
          "room_call room_clean room_id room_app chan_guild chan_parent chan_rules "
          "split_call split_refuse split_submit split_window split_editor split_read split_text split_update split_change split_type split_paste split_long".split()]
@@ -282,6 +282,71 @@ if alt:  # second tab: from its own entry in Discord's jump table, then page 0 a
     print("Themes tab: section, icon, label, visibility, content: OK")
 else: print("no Themes tab for this version")
 if not third: print("no Mods tab for this version")
+
+# Cards: the tree of elements, read back from the styles Discord's own functions and ours have written
+def cards_test():
+    f32 = lambda p: struct.unpack("<f", mu.mem_read(p, 4))[0]; u32 = lambda p: struct.unpack("<I", mu.mem_read(p, 4))[0]
+    kids, items = {}, []; key = lambda d: q(d + 8)  # a div owns one block of memory, wherever it is moved
+    def length(p): k = u32(p); return None if k > 2 else (f32(p + 4), ("px", "", "%")[k])
+    def color(p):
+        h, s, l, a = struct.unpack("<4f", mu.mem_read(p, 16)); assert all(0 <= x <= 1 for x in (h, s, l, a))
+        return [round(x * 255) for x in colorsys.hls_to_rgb(h, l, s)] + [round(a, 2)]
+    def item(x): items.append(x); return len(items) - 1
+    def any2():
+        d = R(ARG[1]); s = q(key(d) + 0x448); p = s + O["st_background"]; n = {"children": [items[i] for i in kids.get(key(d), [])]}
+        if u32(p + 4) != 2:
+            assert u32(p) in (0, 1) and u32(p + 4) == 0
+            n["background"] = [color(p + 8)] if not u32(p) else [f32(p + 0x18), color(p + 0x1c), f32(p + 0x2c), color(p + 0x30), f32(p + 0x40)]
+        if u32(s + O["st_border_color"]): n["border"] = [length(s + O["st_border"]), color(s + O["st_border_color"] + 4)]; assert len({q(s + O["st_border"] + 8 * i) for i in range(4)}) == 1
+        for k, f, c in (("size", "st_size", 2), ("least", "st_least", 1), ("grow", "st_grow", 1), ("shrink", "st_shrink", 1), ("basis", "st_basis", 1), ("padding", "st_padding", 4), ("radius", "st_radius", 1)):
+            v = [length(s + O[f] + 8 * i) for i in range(c)]
+            if any(v): n[k] = v
+        n["flex"], n["column"], n["gap"] = (mu.mem_read(s + flags[0], 1)[0], mu.mem_read(s + flags[1], 1)[0], length(s + flags[2]))
+        n["align"], n["justify"] = mu.mem_read(s + O["st_align"], 1)[0], mu.mem_read(s + O["st_align"] + 3, 1)[0]
+        w(R(ARG[0]), item(n)); return R(ARG[0])
+    def text2(): i = item({"text": shared(R(ARG[2])), "style": R(ARG[1]) & 0xffff}); mu.mem_write(R(ARG[0]), bytes(0x328)); w(R(ARG[0]), i); return R(ARG[0])
+    def cut2(): b = bytes(mu.mem_read(R(ARG[1]), 0x328)); items[q(R(ARG[1]))]["cut"] = True; mu.mem_write(R(ARG[0]), b); return R(ARG[0])
+    def child2():
+        t = R(ARG[2]); i = q(t); items[i]["ink"] = [u32(t + 0x2d8), u32(t + 0x2dc)]; d = bytes(mu.mem_read(R(ARG[1]), 0x88)); kids.setdefault(key(R(ARG[1])), []).append(i)
+        mu.mem_write(R(ARG[0]), d); return R(ARG[0])
+    def push2(): kids.setdefault(key(R(ARG[0])), []).append(q(R(ARG[1]))); return 0
+    def button2():
+        b = R(ARG[1]); w(R(ARG[0]), item({"button": shared(b + 0x1e0), "id": shared(b + 0x1b8 + 8), "look": mu.mem_read(b + 0x357, 1)[0], "click": [q(b + 0x2e8), q(b + 0x2f0)]})); return R(ARG[0])
+    mine = {"page_any": any2, "page_text": text2, "text_cut": cut2, "page_child": child2, "div_push": push2, "btn_any": button2}
+    old = {k: handlers.get(B + O[k]) for k in mine}; handlers.update({B + O[k]: f for k, f in mine.items()})
+    call(E["t_page_cards"]); pages = {}
+    for name, start in (("mods", O["page_mods_case"]), ("themes", O["page_alt_case"])):
+        kids.clear(); items.clear(); mu.reg_write(UC_X86_REG_RSP, frame - 0x400); mu.reg_write(UC_X86_REG_RBP, frame); mu.reg_write(UC_X86_REG_RSI, out)
+        mu.emu_start(B + start, B + O["page_call"] + 5, count=8000000); assert R(UC_X86_REG_RIP) == B + O["page_call"] + 5
+        pages[name] = items[-1]
+    for k, f in old.items(): handlers.pop(B + O[k]); f and handlers.update({B + O[k]: f})
+    if "BP_CARDS" in os.environ: json.dump(pages, open(os.environ["BP_CARDS"], "w"))  # to look at them, see reverse/
+    def walk(n): return [n] + [x for c in n.get("children", []) for x in walk(c)]
+    def words(n): return [x["text"] for x in walk(n) if "text" in x]
+    top, tools, grid = pages["mods"]["children"]
+    banner = top["children"][0]; assert words(banner)[0] == "Mods" and banner["background"] == [120, [0x47, 0x52, 0xc4, 1], 0, [0xa2, 0x1c, 0xaf, 1], 1] and banner["radius"] == [(16, "px")]
+    assert [b["button"] for b in walk(tools) if "button" in b] == ["Open the folder"]
+    lines = grid["children"]; assert [len(l["children"]) for l in lines] == [2, 2, 2] and not lines[2]["children"][1]["children"]  # five mods, the last one alone
+    cards = [c for l in lines for c in l["children"]][:5]
+    for c in cards + [lines[2]["children"][1]]: assert c["grow"] == c["shrink"] == [(1, "")] and c["basis"] == [(0, "%")] and c["least"] == [(0, "px")] and c["padding"] == [(14, "px")] * 4  # same width
+    assert [words(c)[0] for c in cards] == ["G", "I", "M", "R", "é"] and words(cards[0])[1:] == ["Game Activity Toggle", "v1.0.0 by SaumonDeLuxe", "A button next to the microphone that shows or hides the game you are playing.", "Running"]
+    assert [len(c["background"]) for c in cards] == [5, 1, 5, 1, 5]; tiles = [c["children"][0]["children"][0] for c in cards]
+    assert all(t["size"] == [(40, "px")] * 2 and t["children"][0]["ink"] == [10, 0xffffffff] for t in tiles) and len({str(t["background"]) for t in tiles}) == 5
+    b = [x for c in cards for x in walk(c) if "button" in x]; assert [x["button"] for x in b] == ["Disable", "Enable", "Disable", "Disable", "Disable"]
+    call(q(b[1]["click"][1] + 0x28), b[1]["click"][0] + 16, 0, 0, 0); assert string(call(E["t_action"]), 24) == "mod-on|_invisible-typing"
+    top, tools, grid = pages["themes"]["children"]; pair, alone, *rows = grid["children"]
+    view = pair["children"][0]["children"][0]; assert view["background"][1] == [0x10, 0x13, 0x18, 1] and view["children"][0]["background"] == [[0x27, 0x80, 0xe6, 1]]
+    assert [[x["button"] for x in walk(c) if "button" in x] for c in pair["children"]] == [["Disable", "Edit", "Delete"], ["Enable", "Edit", "Delete"]]
+    assert [r["children"][0].get("background", [0] * 5)[1::2] for r in rows] == [[[0x27, 0x80, 0xe6, 1]] * 2, [[0x10, 0x13, 0x18, 1]] * 2, [0, 0]] and words(rows[2]) == ["Picture behind Discord", "Picture of the theme"]
+    print("cards: banner, two per line, colours, borders, texts, buttons, click, theme preview, settings: OK")
+if O["st_background"] and third and alt: cards_test()
+elif O["btn_new"] and third:  # unknown styles: the same thing in plain lines
+    # lists this long grow with Discord's allocator, which is not here: only what is drawn is checked
+    handlers[B + O["div_push"]] = lambda: 0; handlers[B + O["page_child"]] = lambda: mu.mem_write(R(ARG[0]), bytes(mu.mem_read(R(ARG[1]), 0x88))) or R(ARG[0])
+    call(E["t_page_cards"]); seen.clear(); mu.reg_write(UC_X86_REG_RSP, frame - 0x400); mu.reg_write(UC_X86_REG_RBP, frame); mu.reg_write(UC_X86_REG_RSI, out)
+    mu.emu_start(B + O["page_mods_case"], B + O["page_call"] + 5, count=8000000); lines = texts()
+    assert lines[0] == "Mods" and "Game Activity Toggle (enabled)" in lines and "v1.0.0 by SaumonDeLuxe. Disabled" in lines and len([x for x in seen if x[0] == "button"]) == 6, lines
+    del handlers[B + O["div_push"]], handlers[B + O["page_child"]]; print("cards: plain lines instead: OK")
 
 # ---- activity setting. Reading runs Discord's own code on settings made here; the lock and the writer are replaced.
 def activity_test():

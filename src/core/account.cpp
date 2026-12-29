@@ -13,7 +13,7 @@
 //
 // As in ui.cpp, what Discord may point to is never modified nor freed once published.
 #include "account.hpp"
-#include "element.hpp"
+#include "box.hpp"
 #include <algorithm>
 #include <atomic>
 #include <vector>
@@ -189,65 +189,20 @@ void *hook_append(void *row, void *microphone)
     return fn<void *(*)(void *, void *)>(g_o.row_child)(row, microphone);
 }
 
-// A div and its styles. Each style takes the div and gives it back.
-struct Box
-{
-    Div div;
-    Box() { fn<NewDivFn>(g_o.div_new)(&div, (const void *)(g_base + g_o.page_loc)); }
-    Box &style(uint32_t rva)
-    {
-        Div t;
-        fn<StyleFn>(rva)(&t, &div);
-        return div = t, *this;
-    }
-    Box &style(uint32_t rva, float pixels)
-    {
-        Div t;
-        fn<GapFn>(rva)(&t, &div, pixels);
-        return div = t, *this;
-    }
-    Box &child(Div *d)
-    {
-        Element e;
-        fn<AnyFn>(g_o.page_any)(&e, d);
-        return fn<PushFn>(g_o.div_push)(&div, &e), *this;
-    }
-    // a field of its style: 0 for pixels, 2 for a part of the parent, and 1 for a number alone
-    Box &set(uint32_t field, uint32_t kind, float value)
-    {
-        uint8_t *at = fn<uint8_t *(*)(Div *)>(g_o.div_style)(&div) + field;
-        memcpy(at, &kind, 4), memcpy(at + 4, &value, 4);
-        return *this;
-    }
-    // one line, cut with "..." when it is too long
-    Box &text(uint16_t style, SharedString s)
-    {
-        Text whole, cut;
-        Div t;
-        fn<TextFn>(g_o.page_text)(&whole, style, &s, (const void *)(g_base + g_o.page_loc));
-        fn<void *(*)(Text *, Text *)>(g_o.text_cut)(&cut, &whole);
-        fn<ChildFn>(g_o.page_child)(&t, &div, &cut);
-        return div = t, *this;
-    }
-};
 void *draw_panels(void *out, const Stack *const *self, void *, void *)
 {
     const Stack *s = *self;
     Box all;
-    all.style(g_o.page_flex).style(g_o.page_col).set(g_o.st_size, 2, 1);
+    all.style(g_o.page_flex).style(g_o.page_col).wide();
     for (size_t i = 0; i < s->count; i++)
     {
         const auto &p = s->panels[i];
         Box line, words;
-        words.style(g_o.page_flex).style(g_o.page_col).set(g_o.st_grow, 1, 1).set(g_o.st_shrink, 1, 1).set(g_o.st_basis, 2, 0).set(g_o.st_least, 0, 0);
+        words.style(g_o.page_flex).style(g_o.page_col).fill_rest();
         words.text(bp::kTextSmallBold, p.title);
         if (p.text.len)
             words.text(bp::kTextSmall, p.text);
-        line.style(g_o.page_flex).style(g_o.page_gap, 4).set(g_o.st_size, 2, 1);
-        *(fn<uint8_t *(*)(Div *)>(g_o.div_style)(&line.div) + g_o.st_align) = 4; // centered
-        constexpr float kPadding[] = {8, 8, 0, 12}; // top, right, bottom, left
-        for (int k = 0; k < 4; k++)
-            line.set(g_o.st_padding + k * 8, 0, kPadding[k]);
+        line.row(4).wide().middle().pad(8, 8, 0, 12);
         line.child(&words.div);
         for (size_t k = 0; k < p.count; k++)
             add_button(&line.div, p.buttons[k], 1); // 32 pixels, like the microphone
@@ -289,7 +244,7 @@ void *hook_rail(Div *out, void *view, void *model, void *context)
 
 void account_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
 {
-    g_o = o, g_base = base, g_cave = cave;
+    g_o = Box::o = o, g_base = Box::base = base, g_cave = cave;
     g_activity = o.act_set && o.theme_rail && o.page_loc;
     g_buttons = o.row_append && o.btn_new && o.page_loc;
     if ((g_top = o.rail_call && o.btn_new && o.page_loc))

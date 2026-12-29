@@ -476,41 +476,46 @@ void warn_gradient(std::vector<PageLine> &v)
     v.push_back({bp::kTextBody, "Discord is using one of its gradient themes, which computes its own colours. To see yours, open Appearance in "
                                 "Discord's settings and choose one of the standard themes."});
 }
-void editor(std::vector<PageLine> &v, const std::string &name, bool gradient)
+PageCard banner(const std::string &title, const std::string &text)
 {
-    v.push_back({bp::kTextHeading, "Editing " + name});
+    PageCard c;
+    c.shape = PageCard::kBanner, c.title = title, c.text = text, c.from = 0xbe185d, c.to = 0xc2410c;
+    return c;
+}
+void editor(std::vector<PageLine> &v, const ThemeInfo &theme, bool gradient)
+{
+    v.push_back({0, "", {}, banner("Editing " + theme.name, "Discord changes as you choose. The original theme is kept: any setting can go back to it.")});
     if (!g_status.empty())
         v.push_back({bp::kTextBody, g_status});
-    v.push_back({bp::kTextSmall, "Discord changes as you choose. The original theme is kept: any setting can go back to it."});
     if (gradient)
         warn_gradient(v);
-    auto color = [&](const char *title, const char *key, const std::string &now, const char *none)
+    auto setting = [&](const char *title, const std::string &about, std::vector<PageButton> b, std::optional<uint32_t> sample = {})
     {
-        v.push_back({bp::kTextTitle, title});
-        v.push_back({bp::kTextSmall, now.empty() ? none : now});
-        std::vector<PageButton> b{{"Choose a colour", "color", key}, {"Type a code", "code", key}};
+        PageCard c;
+        c.shape = PageCard::kRow, c.title = title, c.about = about;
+        if (sample)
+            c.tile = true, c.from = c.to = *sample;
+        v.push_back({0, "", std::move(b), c});
+    };
+    auto color = [&](const char *title, const char *key, const std::string &now, const char *none, uint32_t sample)
+    {
+        std::vector<PageButton> b{{"Choose", "color", key}, {"Type a code", "code", key}};
         if (!now.empty())
             b.push_back({"Reset", "own", key});
-        v.push_back(buttons(std::move(b)));
+        setting(title, now.empty() ? none : now, std::move(b), now.empty() ? sample : bp::to_rgb(now));
     };
-    color("Accent: buttons, links, mentions", "accent", g_edit.accent, "Colour of the theme.");
-    color("Background", "background", g_edit.background, "Colour of the theme.");
-    color("Text", "text", g_edit.text, g_edit.background.empty() ? "Colour of the theme." : "Chosen to be readable on the background.");
-    v.push_back({bp::kTextTitle, "Picture behind Discord"});
-    v.push_back({bp::kTextSmall, !g_picture ? "None." : g_edit.picture.empty() ? "Picture of the theme." : g_edit.picture});
-    std::vector<PageButton> b{{"Choose a picture", "picture", ""}};
+    color("Accent", "accent", g_edit.accent, "Buttons, links, mentions", theme.accent);
+    color("Background", "background", g_edit.background, "Colour of the theme", theme.background);
+    color("Text", "text", g_edit.text, g_edit.background.empty() ? "Colour of the theme" : "Chosen to be readable", theme.text);
+    std::vector<PageButton> b{{"Choose", "picture", ""}};
     if (g_picture)
         b.push_back({"No picture", "nopicture", ""});
     if (!g_edit.picture.empty())
         b.push_back({"Reset", "ownpicture", ""});
-    v.push_back(buttons(std::move(b)));
+    setting("Picture behind Discord", !g_picture ? "None" : g_edit.picture.empty() ? "Picture of the theme" : g_edit.picture, std::move(b));
     if (g_picture)
-    {
-        v.push_back({bp::kTextTitle, "Veil over the picture"});
-        v.push_back({bp::kTextSmall, (g_edit.veil < 0 ? "Default" : std::to_string(g_edit.veil) + " %") + std::string(". A stronger veil makes the text easier to read.")});
-        v.push_back(buttons({{"Lighter", "veil", "less"}, {"Stronger", "veil", "more"}}));
-    }
-    v.push_back({bp::kTextTitle, "Finish"});
+        setting("Veil over the picture", (g_edit.veil < 0 ? "Default" : std::to_string(g_edit.veil) + " %") + std::string(". Stronger: text is easier to read"),
+                {{"Lighter", "veil", "less"}, {"Stronger", "veil", "more"}});
     v.push_back(buttons({{"Done", "done", "", Look::kPrimary}, {"Rename", "rename", g_editing}, {"Edit the file", "text", g_editing}}));
 }
 } // namespace
@@ -539,12 +544,11 @@ std::vector<PageLine> manager_page(const std::vector<ThemeInfo> &themes, const s
     const auto now = std::find_if(themes.begin(), themes.end(), [](const ThemeInfo &t) { return !g_editing.empty() && t.file == g_editing; });
     if (now != themes.end())
     {
-        editor(v, now->name, gradient);
+        editor(v, *now, gradient);
         return v;
     }
     const auto active = std::count_if(themes.begin(), themes.end(), [](const ThemeInfo &t) { return t.enabled; });
-    v.push_back({bp::kTextHeading, "Themes"});
-    v.push_back({bp::kTextBody, "Create your own theme, or add one made for BetterDiscord: its colours and its background picture are applied."});
+    v.push_back({0, "", {}, banner("Themes", "Create your own, or add one made for BetterDiscord: its colours and its background picture are applied.")});
     if (!g_status.empty())
         v.push_back({bp::kTextBody, g_status});
     if (page_has_buttons())
@@ -555,19 +559,29 @@ std::vector<PageLine> manager_page(const std::vector<ThemeInfo> &themes, const s
         warn_gradient(v);
     if (themes.empty())
         v.push_back({bp::kTextTitle, "No themes yet"});
+    // By name: a theme must not move when it is enabled, which renames its file
+    std::vector<const ThemeInfo *> list;
     for (auto &t : themes)
+        list.push_back(&t);
+    std::stable_sort(list.begin(), list.end(), [](auto *x, auto *y) { return _stricmp(x->name.c_str(), y->name.c_str()) < 0; });
+    for (const ThemeInfo *t : list)
     {
-        v.push_back({bp::kTextTitle, t.name + (t.enabled ? " (enabled)" : "")});
-        std::string about = (t.version.empty() ? "" : "Version " + t.version) + (t.author.empty() ? "" : (t.version.empty() ? "By " : " by ") + t.author);
-        if (t.enabled)
-            about += (about.empty() ? "" : ". ") + std::to_string(t.direct + t.mapped) + " colours changed" + (t.picture.empty() ? "" : ", " + t.picture);
-        v.push_back({bp::kTextSmall, (about.empty() ? t.file : about) + "."});
-        if (g_deleting == t.file)
-            v.push_back(buttons({{"Delete this theme", "really", t.file, Look::kDanger}, {"Keep it", "keep", t.file}}));
+        PageCard c;
+        c.title = t->name, c.about = (t->version.empty() ? "" : "v" + t->version) + (t->author.empty() ? "" : (t->version.empty() ? "by " : " by ") + t->author);
+        if (c.about.empty())
+            c.about = t->file;
+        if (t->enabled)
+            c.text = std::to_string(t->direct + t->mapped) + " colours changed" + (t->picture.empty() ? "" : ", " + t->picture) + ".";
+        c.state = t->enabled ? PageCard::kOn : PageCard::kOff, c.pill = t->enabled ? "Enabled" : "";
+        c.preview = true, c.accent = t->accent, c.background = t->background, c.ink = t->text;
+        PageLine l{0, "", {}, c};
+        if (g_deleting == t->file)
+            l.buttons = {{"Delete this theme", "really", t->file, Look::kDanger}, {"Keep it", "keep", t->file}};
         else
-            v.push_back(buttons({{t.enabled ? "Disable" : "Enable", t.enabled ? "off" : "on", t.file, t.enabled ? Look::kSecondary : Look::kPrimary},
-                                 {"Edit", "edit", t.file},
-                                 {"Delete", "delete", t.file, Look::kDangerSoft}}));
+            l.buttons = {{t->enabled ? "Disable" : "Enable", t->enabled ? "off" : "on", t->file, t->enabled ? Look::kSecondary : Look::kPrimary},
+                         {"Edit", "edit", t->file},
+                         {"Delete", "delete", t->file, Look::kDangerSoft}};
+        v.push_back(std::move(l));
     }
     if (active && !note.empty())
         v.push_back({bp::kTextSmall, note});
