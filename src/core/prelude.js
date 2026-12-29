@@ -173,7 +173,8 @@
         setPermissionsMenu(menu) {
             if (menu === null) return N.setPermissions(null);
             if (typeof menu !== 'object' || !Array.isArray(menu.groups)) throw new TypeError('setPermissionsMenu needs { groups: [{ label, permissions }] }, or null');
-            const texts = { label: 'Permissions', owner: 'Owner: everything', administrator: 'Administrator: everything', unknown: 'Not known', none: 'Nothing', roles: 'Roles' };
+            const texts = { label: 'Permissions', owner: 'Owner: everything', administrator: 'Administrator: everything', unknown: 'Not known', none: 'Nothing', roles: 'Roles',
+                allowed: '\u2713', denied: '\u2715', same: 'Same as the server' };
             N.setPermissions([
                 ...Object.keys(texts).map(k => String(menu[k] ?? texts[k])),
                 ...menu.groups.flatMap(({ label, permissions }) => {

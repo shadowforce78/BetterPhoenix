@@ -164,6 +164,7 @@ bool apply()
     hooks.top = g_themes ? top_hook() : 0;
     hooks.tooltip = details_known();
     hooks.menu = member_hook(g_o, (uint64_t)g_exe);
+    hooks.room = channel_hook();
     hooks.panel = g_themes ? panel_hook() : 0;
     const int count = bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, hooks, stub, p);
     for (int i = 0; i < count; i++) // tout verifier avant d'ecrire quoi que ce soit
@@ -558,6 +559,8 @@ DWORD WINAPI mods_thread(void *)
         p.set_permissions = member_set;
     else
         log_line("mods cannot add to the menu of a member in this version of Discord");
+    if (g_o.menu_call && !g_o.room_call)
+        log_line("mods cannot add to the menu of a channel in this version of Discord");
     p.rain = effects_rain;
     p.icons = g_o.icons;
     p.discord_version = discord_version();

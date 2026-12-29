@@ -23,7 +23,7 @@ struct Detail
     std::string before, after;
 };
 
-// The permissions of a member, in the menu of a right click on them. The mod gives the texts, and never sees the answers.
+// Permissions in the menu of a right click on a member or a channel. The mod gives the texts, and never sees the answers.
 constexpr const char *kPermissionNames[] = {"CREATE_INSTANT_INVITE", "KICK_MEMBERS", "BAN_MEMBERS", "ADMINISTRATOR", "MANAGE_CHANNELS", "MANAGE_GUILD",
     "ADD_REACTIONS", "VIEW_AUDIT_LOG", "PRIORITY_SPEAKER", "STREAM", "VIEW_CHANNEL", "SEND_MESSAGES", "SEND_TTS_MESSAGES", "MANAGE_MESSAGES",
     "EMBED_LINKS", "ATTACH_FILES", "READ_MESSAGE_HISTORY", "MENTION_EVERYONE", "USE_EXTERNAL_EMOJIS", "VIEW_GUILD_INSIGHTS", "CONNECT", "SPEAK",
@@ -40,7 +40,7 @@ struct PermissionGroup
 };
 struct PermissionsMenu
 {
-    std::string label, owner, administrator, unknown, none, roles;
+    std::string label, owner, administrator, unknown, none, roles, allowed, denied, same;
     std::vector<PermissionGroup> groups;
 };
 

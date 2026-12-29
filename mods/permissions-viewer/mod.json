@@ -1,8 +1,8 @@
 {
   "name": "Permissions Viewer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "SaumonDeLuxe",
-  "description": "Right click a member of a server to see what they may do there, and which of their roles allows it.",
+  "description": "Right click a member to see what they may do on the server, or a channel to see what it allows and denies.",
   "api": 1,
   "main": "index.js"
 }

@@ -104,6 +104,11 @@ namespace bp
         uint32_t srv_people = 0;                  // in an entry of the table of the servers: { pointer, count } of the members Discord has loaded
         uint32_t person_size = 0, person_id = 0, person_roles = 0;          // a member: its id, and { pointer, count } of the ids of its roles
         uint32_t role_size = 0, role_name = 0, role_perms = 0, role_pos = 0; // a role, in the table of the roles. The id comes first
+        // Permissions that a channel changes, in its menu. Optional too: room_call is 0 without it.
+        uint32_t room_call = 0, room_clean = 0;   // last call of the function that makes the menu of a channel: (out: Vec, rows: Vec)
+        uint32_t room_id = 0, room_app = 0;       // from rbp in that function: the id of the channel, and the app
+        uint32_t chan_guild = 0, chan_parent = 0; // in a channel: { 1, id }
+        uint32_t chan_rules = 0;                  // null, or { counts, room, pointer, count } of { id, allowed, denied, 0 for a role }
         std::vector<std::string> icons;
     };
 
@@ -181,6 +186,11 @@ namespace bp
                 o = p;
             else
                 std::swap(err_, menu_err_);
+            p = o;
+            if (channel_menu(p))
+                o = p;
+            else
+                std::swap(err_, room_err_);
             return true;
         }
         const std::string &error() const { return err_; }
@@ -200,6 +210,7 @@ namespace bp
         const std::string &details_error() const { return details_err_; }
         const std::string &panel_error() const { return panel_err_; }
         const std::string &menu_error() const { return menu_err_; }
+        const std::string &channel_menu_error() const { return room_err_; }
 
     private:
         struct Section
@@ -211,7 +222,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_, panel_err_, menu_err_;
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_, panel_err_, menu_err_, room_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -1504,6 +1515,82 @@ namespace bp
             o.menu_call = call;
             return true;
         }
+        // The menu of a right click on a channel, a category or a thread. One function makes its rows, which are the same as those of a
+        // member, then hands them to another one that removes the useless lines. That call is ours: the rows are still open there.
+        bool channel_menu(Offsets &o)
+        {
+            if (!o.menu_call || !o.chan_type || !o.chan_get || !o.user_get || !o.act_session)
+                return fail("channel menu: need the menu of a member");
+            // it saves the id of the channel, then asks the app for the account
+            const auto s = scan("48 89 D7 49 89 CC 48 8B 8D ?? ?? 00 00 48 89 95 ?? ?? 00 00 E8 ?? ?? ?? ?? 48 89 C1 E8 ?? ?? ?? ?? 48 8B 00 F0 48 FF 00");
+            const auto t = scan("C6 85 ?? ?? 00 00 00 4C 89 E1 E8 ?? ?? ?? ?? 90 48 8B 85 ?? ?? 00 00 F0 48 FF 08 75 0C 48 8D 8D ?? ?? 00 00 E8 ?? ?? ?? ?? 4C 89 E0 48 81 C4");
+            if (s.size() != 1 || t.size() != 1)
+                return fail("channel menu: " + count(s) + ", " + count(t));
+            const uint32_t whole = function(s[0]), call = t[0] + 10, clean = called(call), account = called(s[0] + 20);
+            if (!whole || function(call) != whole || call < s[0] || !clean || get<uint8_t>(clean) != 0xe9)
+                return fail("channel menu: unexpected function");
+            if (get<uint32_t>(called(s[0] + 28)) != (0x00418d48 | o.act_client << 24))
+                return fail("channel menu: unexpected account");
+            // { app, two halves of the number of the view }
+            const auto a = scan("8B 79 08 8B 59 0C 48 8B 31 89 F9 89 DA 49 89 F0 E8", account, account + 0x30);
+            if (a.size() != 1 || called(a[0] + 16) != o.act_session)
+                return fail("channel menu: unexpected view");
+            char sig[64];
+            const uint32_t id = get<uint32_t>(s[0] + 16);
+            auto times = [&](const char *op) // on the place of the id: written once, then only read
+            {
+                snprintf(sig, sizeof sig, "%s %02X %02X 00 00", op, id & 0xff, id >> 8 & 0xff);
+                return scan(sig, whole, call).size();
+            };
+            if (times("48 89 95") != 1 || times("48 89 85") || times("48 89 8D") || times("48 8D 95") < 1)
+                return fail("channel menu: unexpected frame");
+            int edit = 0, fold = 0, grow = 0;
+            for (uint32_t x = s[0]; x < call; x++)
+                if (get<uint8_t>(x) == 0x48 && get<uint16_t>(x + 1) == 0x158d)
+                    edit += named(x, "EDIT_CHANNEL"), fold += named(x, "COLLAPSE_CATEGORY");
+                else if (get<uint8_t>(x) == 0xe8)
+                    grow += called(x) == o.menu_grow;
+            if (!edit || !fold || grow < 5)
+                return fail("channel menu: unexpected rows");
+
+            // a channel saved to disk: the names of the fields. Its type must be where the tooltips found it
+            uint32_t rules = 0, parent = 0, list = 0;
+            for (uint32_t k : scan("4C 8D 4E ?? 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 30 41 B8 15 00 00 00 E8"))
+            {
+                const uint32_t f = function(k);
+                if (!f || !named(k + 4, "permission_overwrites"))
+                    continue;
+                snprintf(sig, sizeof sig, "4C 8D 8E %02X %02X 00 00 48 8D 15", o.chan_type & 0xff, o.chan_type >> 8);
+                const auto type = scan(sig, f, k), guild = scan("48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 30 41 B8 08 00 00 00 49 89 F1 E8", f, k),
+                           up = scan("4C 8D 4E ?? 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 30 41 B8 09 00 00 00 E8", f, k);
+                if (type.size() != 1 || !named(type[0] + 7, "type") || guild.size() != 1 || !named(guild[0], "guild_id") || up.size() != 1 || !named(up[0] + 4, "parent_id"))
+                    continue;
+                if (rules)
+                    return fail("channel menu: saved more than once");
+                rules = get<uint8_t>(k + 3), parent = get<uint8_t>(up[0] + 3), list = called(k + 22);
+            }
+            const auto j = scan("48 89 F1 48 89 FA 48 83 C4 20 5B 5F 5E 41 5E 41 5F E9", list, list + 0x90);
+            if (!rules || !list || j.size() != 1)
+                return fail("channel menu: saved channel");
+            const uint32_t each = rel(j[0] + 17, 1, 5);
+            const auto v = scan("48 8B 78 18 4C 8B 78 20", each, each + 0x40), n = scan("49 C1 E7 05 48 83 C7 20", each, each + 0x80), w = scan("48 89 F9 48 89 F2 E8", each, each + 0x60);
+            if (v.size() != 1 || n.size() != 1 || w.empty())
+                return fail("channel menu: saved permissions");
+            const uint32_t one = called(w[0] + 6);
+            const auto kind = scan("4C 8D 4E 18 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8 04 00 00 00 E8", one, one + 0x100),
+                       yes = scan("4C 8D 4E 08 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8 05 00 00 00 E8", one, one + 0x100),
+                       no = scan("48 83 C6 10 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8 04 00 00 00 49 89 F1 E8", one, one + 0x100);
+            if (kind.size() != 1 || !named(kind[0] + 4, "type") || yes.size() != 1 || !named(yes[0] + 4, "allow") || no.size() != 1 || !named(no[0] + 4, "deny"))
+                return fail("channel menu: names of the fields of a permission");
+            // and the code that computes what a role may do in a channel: @everyone first, what is denied then what is allowed
+            if (scan("80 7C 06 18 00 75 ?? 48 3B 1C 06 75 ?? 48 8B 4C 06 10 48 F7 D1 48 21 CF 48 0B 7C 06 08").size() != 1)
+                return fail("channel menu: unexpected permissions");
+
+            o.room_clean = clean, o.room_id = id, o.room_app = get<uint32_t>(s[0] + 9);
+            o.chan_guild = 0, o.chan_parent = parent, o.chan_rules = rules;
+            o.room_call = call;
+            return true;
+        }
         // Text in the tooltip of a server. Discord fills it with a closure that returns an element, or nothing. We put our own
         // function in a copy of its table. The numbers come from the table of the servers; where each one is comes from the
         // names Discord gives them when it saves a server to disk, checked against the code that reads that table.
@@ -1685,11 +1772,12 @@ namespace bp
                                     X(srv_roles) X(srv_channels) X(chan_map) X(chan_get) X(chan_type) X(user_map) X(user_get) \
                                     X(panel_call) X(text_cut) X(div_style) X(st_size) X(st_least) X(st_grow) X(st_shrink) X(st_basis) X(st_padding) X(st_align) \
                                     X(menu_call) X(menu_rows) X(menu_grow) X(menu_item) X(menu_guild) X(menu_user) X(srv_people) X(person_size) X(person_id) X(person_roles) \
-                                    X(role_size) X(role_name) X(role_perms) X(role_pos)
+                                    X(role_size) X(role_name) X(role_perms) X(role_pos) \
+                                    X(room_call) X(room_clean) X(room_id) X(room_app) X(chan_guild) X(chan_parent) X(chan_rules)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 14\n";
+        std::string s = "betterphoenix 15\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -1702,7 +1790,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 14\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 15\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

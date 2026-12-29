@@ -20,13 +20,13 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for the menu of a member, one for the lines above the microphone, one for typing |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for the menu of a member, one for the menu of a channel, one for the lines above the microphone, one for typing |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
 | `src/core/account.cpp` | buttons next to the microphone, lines above it, the *Share my activity* setting, and marking servers as read |
 | `src/core/media.cpp` | what plays on this computer, asked to Windows |
 | `src/core/details.cpp` | lines that mods add to the tooltips of the servers |
-| `src/core/member.cpp` | permissions of a member, in the menu of a right click on them |
+| `src/core/member.cpp` | permissions, in the menu of a right click on a member or a channel |
 | `src/core/element.hpp` | layout of Discord's own elements, shared by the files that build some |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
 | `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text and buttons |
@@ -286,6 +286,17 @@ allow, and everything if that includes *Administrator*. Several pieces of code m
 
 The roles are read under Discord's lock, and nothing is asked to the network. A member that Discord has not loaded is shown as
 not known, rather than with the permissions of everybody. The emulation compares the result with Discord's own function.
+
+### Permissions of a channel
+
+The menu of a channel is made by one function, which ends by handing its rows to another one that removes useless lines. That
+last call is patched. The channel is not one of its arguments, so our relay reads it, with the app, from the frame of the
+function that calls: the locator checks that this place is written once, at the start. Our two rows are added before the call.
+
+What a channel changes is a list of `{ id, allowed, denied, role or member }`. Where it is and the order of the fields come from
+the code that saves a channel to disk, which names them. The type of the channel must be where the tooltips found it, and the code
+that computes what a role may do in a channel must read the same fields. Discord only sends the names of the members it needs:
+the others are shown as not known.
 
 ## Finding addresses
 

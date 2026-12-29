@@ -120,7 +120,8 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push "
          "act_session act_client act_id act_second act_lock act_unlock act_state act_read act_key act_set "
          "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad tip_lea tip_table tip_client tip_server srv_owner srv_boosts srv_locale srv_members srv_joined srv_roles srv_channels chan_map chan_get chan_type user_map user_get panel_call text_cut div_style st_size st_least st_grow st_shrink st_basis st_padding st_align "
-         "menu_call menu_rows menu_grow menu_item menu_guild menu_user srv_people person_size person_id person_roles role_size role_name role_perms role_pos".split()]
+         "menu_call menu_rows menu_grow menu_item menu_guild menu_user srv_people person_size person_id person_roles role_size role_name role_perms role_pos "
+         "room_call room_clean room_id room_app chan_guild chan_parent chan_rules".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(4096)
 # Discord fills its theme table at startup from the embedded JSON; done here in Python
 if O["theme_table"]:
@@ -131,7 +132,7 @@ if O["theme_table"]:
         mu.mem_write(a + 0x60, struct.pack("<%dI" % O["theme_colors"], *[int(c[1:], 16) for c in x["colors"].values()])); mu.mem_write(a + O["theme_size"] - 4, bytes([t]))
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
 puzzle = alloc(16); mu.mem_write(puzzle, struct.pack("<III", *map(icons.index, ("PuzzlePiece", "PaintPalette", "Wrench"))))
-count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["tip_lea"]) + bool(O["panel_call"]) + bool(O["menu_call"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["tip_lea"]) + bool(O["panel_call"]) + bool(O["menu_call"]) + bool(O["room_call"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
 for i in range(count):
     b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
@@ -618,7 +619,7 @@ def menu_test():
         for i, x in enumerate(ids): w(held + 8 * i, x)
         # { 1, owner, roles, ids, how many, server, user }
         ask = alloc(56); [w(ask + 8 * i, x) for i, x in enumerate((1, OWNER, roles + 0x10, held, len(ids), ID, USER))]; return call(B + may, ask)
-    freed = []
+    leaves = []
     def rows(out):
         cap, data, count = q(out), q(out + 8), q(out + 16); assert count <= cap; found = []
         for i in range(count):
@@ -630,7 +631,7 @@ def menu_test():
             assert mu.mem_read(look + 0x90, 1) == b"\x18" and mu.mem_read(look + 0xa8, 1) == b"\xff" and q(rc) == q(rc + 8) == 1 << 40 and [q(t), q(t + 8), q(t + 16)] == [0, 8, 8]
             name = string(q(look + 0x98), q(look + 0xa0)); f = q(t + 40); assert q(t + 24) == q(t + 32) == f
             if kind == 0: found.append((name, lambda f=f, rc=rc: (lambda o: (call(f, o, rc + 16), rows(o))[1])(alloc(24))))
-            else: call(f, rc + 16, 0, 0, 0); found.append(name)
+            else: call(f, rc + 16, 0, 0, 0); found.append(name); leaves.append(r)
         return found
     def menu(user=USER, guild=ID, kind=1):
         log.clear(); w(said, kind); w(said + 8, guild); w(said + O["menu_user"], user); out = alloc(24)
@@ -641,6 +642,37 @@ def menu_test():
         if len(found) == 1: assert found == ["--"]; return None
         assert log == ["native", "lock", "unlock"] and found[:2] == ["--", "--"] and len(found) == 3 and found[2][0] == "Permissions"; return found[2][1]()
     flat = lambda l: [x if isinstance(x, str) else x[0] for x in l]; inside = lambda l, name: next(x[1]() for x in l if not isinstance(x, str) and x[0] == name)
+    def channels():  # the end of Discord's function, with its own frame: the call, then the lines it removes
+        app, frame = alloc(32), STACK + 0x100000; w(app, 0xabc0); mu.mem_write(app + 8, struct.pack("<II", 7, 9)); core = state + 0x10; CHAN, CATEGORY, THREAD, DIRECT, EMPTY, LOST = 1000, 1001, 1002, 1003, 1004, 1005
+        def session(): assert [R(ARG[0]) & 0xffffffff, R(ARG[1]) & 0xffffffff, R(ARG[2])] == [7, 9, 0xabc0]; return account if signed[0] else 0
+        signed = [1]; handlers[B + O["act_session"]] = session
+        def shared_text(at, s): b = s.encode(); p = alloc(len(b) + 16); mu.mem_write(p + 16, b); w(at, p); w(at + 8, len(b))
+        chans = {}
+        for x, kind, parent, rules in ((CHAN, 0, CATEGORY, [(ID, 0, 1 << 11 | 1 << 40, 0), (4242, 1 << 14, 0, 1), (55, 0, 0, 0), (50, 1 << 11, 1 << 14, 0), (USER, 1 << 40, 0, 1), (52, 1 << 2, 1 << 1, 0)]), (CATEGORY, 4, 0, [(51, 1 << 11, 0, 0)]),
+                                       (THREAD, 11, CATEGORY, None), (DIRECT, 1, 0, None), (EMPTY, 2, CATEGORY, []), (LOST, 11, 4343, None)):
+            c = chans[x] = alloc(0xc0); w(c + O["chan_guild"], kind != 1); w(c + O["chan_guild"] + 8, ID); w(c + O["chan_parent"], parent > 0); w(c + O["chan_parent"] + 8, parent); mu.mem_write(c + O["chan_type"], struct.pack("<H", kind))
+            if rules is None: continue
+            l, r = alloc(0x28), alloc(0x20 * len(rules) + 8); w(c + O["chan_rules"], l); w(l + 0x18, r); w(l + 0x20, len(rules))
+            for i, y in enumerate(rules): mu.mem_write(r + i * 0x20, struct.pack("<QQQQ", *y[:3], y[3] | 0xabab00))
+        user = alloc(0x90); shared_text(user + 0x18, "saumon_42")
+        def get(at, all): return lambda: (all.get(q(R(ARG[1])), 0) if R(ARG[0]) == core + at else 1 / 0)
+        handlers[B + O["chan_get"]] = get(O["chan_map"], chans); handlers[B + O["user_get"]] = get(O["user_map"], {USER: user})
+        def room(id, count=1):
+            log.clear(); w(frame + O["room_id"], id); w(frame + O["room_app"], app); out, mine = alloc(24), alloc(24); row = alloc(max(count, 1) * SIZE)
+            for i in range(count): mu.mem_write(row + i * SIZE, bytes(mu.mem_read(leaf, SIZE)))
+            w(mine, count); w(mine + 8, row if count else 8); w(mine + 16, count); sp = STACK + 0x80000; mu.reg_write(UC_X86_REG_RSP, sp); mu.reg_write(UC_X86_REG_RBP, frame)
+            mu.reg_write(ARG[0], out); mu.reg_write(ARG[1], mine); mu.emu_start(B + O["room_call"], B + O["room_call"] + 5, count=4000000)
+            assert R(UC_X86_REG_RIP) == B + O["room_call"] + 5 and R(UC_X86_REG_RSP) == sp and R(UC_X86_REG_RBP) == frame
+            found = rows(out)
+            if len(found) == count: return None
+            assert log == ["lock", "unlock"] and found[:-1] == ["Send"] * count + ["--"] and found[-1][0] == "Permissions", (log, flat(found)); return found[-1][1]()
+        leaf = leaves[0]  # a row made earlier: "Send"
+        r = room(CHAN); assert flat(r) == ["Other", "Mod", "@everyone", "Unknown", "saumon_42"], flat(r)
+        assert [x[1]() for x in r] == [["+ Ban", "- Kick"], ["+ Send", "- Embed"], ["- Send"], ["+ Embed"], ["None"]]
+        assert [flat(room(x)) for x in (CATEGORY, THREAD, EMPTY)] == [["\u00c9quipe"], ["\u00c9quipe"], ["Same"]] and room(CHAN, 5)
+        assert room(DIRECT) is None and room(LOST) is None and room(77) is None and log == ["lock", "unlock"] and room(CHAN, 0) is None and log == []
+        signed[0] = 0; assert room(CHAN) is None and log == []; signed[0] = 1; call(E["t_permissions"], 0); assert room(CHAN) is None and log == []; call(E["t_permissions"], 1)
+        print("menu of a channel: roles in order, members, allowed, denied, category, thread, private messages, signed out, removal: OK")
     names = {1: "Kick", 2: "Ban", 11: "Send", 14: "Embed", 52: "Slow"}; allowed = lambda bits: [v for i, v in names.items() if bits >> i & 1]
     have(50); assert menu() is None and log == ["native"]; call(E["t_permissions"], 1)
     for ids in ((), (50,), (51, 50), (55, 54, 51), (50, 51, 52, 55), (50, 9999)):  # the same answer as Discord. 9999 was deleted
@@ -654,6 +686,7 @@ def menu_test():
     assert flat(menu(OWNER)) == ["Owner!"] and flat(menu(999)) == ["Unknown"] and flat(menu(guild=99)) == ["Unknown"] and flat(menu(guild=12345)) == ["Unknown"]
     assert menu(kind=0) is None and log == ["native"] and menu(guild=0) is None  # private messages
     w(roles + 0x28, 0); assert flat(menu()) == ["Unknown"]; w(roles + 0x28, len(ROLES))
+    if O["room_call"]: channels()
     call(E["t_permissions"], 0); assert menu() is None; print("menu of a member: same permissions as Discord, order of the roles, owner, administrator, not loaded, removal: OK")
 if O["menu_call"]: menu_test()
 else: print("nothing in the menu of a member for this version")

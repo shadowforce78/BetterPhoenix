@@ -187,8 +187,13 @@ Discord: `phoenix.d.ts` has them all, and an unknown one throws. The last menu l
 first, with what each one allows. The other texts can be changed too: `owner` and `administrator` (they can do everything),
 `unknown` (Discord has not loaded that member), `none` (nothing is allowed) and `roles`.
 
-These are the permissions of the whole server: what a channel changes is not counted. The mod never learns who was clicked.
-Only one mod at a time can use this menu, the next one gets an error; `null` gives it back. `hasPermissionsMenu` is `false`
+These are the permissions of the whole server: what a channel changes is not counted.
+
+The same menu is added to channels, categories and threads (a thread has the permissions of its channel). There, it lists the
+roles, then the members, for whom the channel changes something. Each one opens the permissions it allows, then those it
+denies, with `allowed` or `denied` in front (`✓` and `✕` unless you change them). `same` is shown when it changes nothing.
+
+The mod never learns who or what was clicked. Only one mod at a time can use this menu, the next one gets an error; `null` gives it back. `hasPermissionsMenu` is `false`
 when this version of Discord is not supported. See `mods/permissions-viewer`.
 
 ### `phoenix.typing`

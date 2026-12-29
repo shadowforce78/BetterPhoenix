@@ -47,12 +47,13 @@ namespace bp
         bool tooltip;             // Cave::tooltip is ready
         uint64_t panel;           // lines above the microphone, 0 = none
         uint64_t menu;            // more rows in the menu of a member, 0 = none
+        uint64_t room;            // more rows in the menu of a channel, 0 = none
     };
 
-    constexpr int kMaxPatches = 31; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for the tooltips, 1 for the lines above the microphone, 1 for the menu of a member, 1 for typing
+    constexpr int kMaxPatches = 32; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for the tooltips, 1 for the lines above the microphone, 1 for the menu of a member, 1 for the menu of a channel, 1 for typing
     constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes", kModsName[] = "Mods";
     static_assert(sizeof(Cave) <= 4096 && sizeof kPageName <= sizeof(Cave::name));
-    constexpr size_t kStubBytes = 304;
+    constexpr size_t kStubBytes = 336;
 
     // returns the number of patches
     // base : adresse de l'exe ; cave / stubs : adresses des deux zones ; stub : contenu a ecrire dans la zone des relais
@@ -98,6 +99,14 @@ namespace bp
         a[32] = 0xe9;
         put32(a + 33, aa + 37, base + o.theme_rail);
 
+        // menu of a channel: mov r8, [rbp+id] ; mov r9, [rbp+app] ; jmp [rip+0] ; address
+        // the function we replace only has two arguments: the others are free
+        static const uint8_t frame[20] = {0x4c, 0x8b, 0x85, 0, 0, 0, 0, 0x4c, 0x8b, 0x8d, 0, 0, 0, 0, 0xff, 0x25, 0, 0, 0, 0};
+        memcpy(stub + 304, frame, sizeof frame);
+        memcpy(stub + 307, &o.room_id, 4);
+        memcpy(stub + 314, &o.room_app, 4);
+        memcpy(stub + 324, &h.room, 8);
+
         int n = 0;
         auto add = [&](uint32_t rva, std::initializer_list<uint8_t> old, std::initializer_list<uint8_t> neu, uint8_t len,
                        uint64_t to)
@@ -137,6 +146,8 @@ namespace bp
             add(o.panel_call, {0xe8}, {0xe8}, 5, stubs + 272);
         if (h.menu && o.menu_call)
             add(o.menu_call, {0xe8}, {0xe8}, 5, stubs + 288);
+        if (h.room && o.room_call)
+            add(o.room_call, {0xe8}, {0xe8}, 5, stubs + 304);
         if (h.tooltip && o.tip_lea)
             add(o.tip_lea, {0x48, 0x8d, 0x15}, {0x48, 0x8b, 0x15}, 7, cave + offsetof(Cave, tooltip));
         if (o.typing_call)

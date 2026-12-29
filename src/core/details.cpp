@@ -38,18 +38,6 @@ struct Facts
 };
 
 using GetFn = const uint8_t *(*)(const void *map, const uint64_t *id);
-std::string owner_name(const uint8_t *state, const uint8_t *e)
-{
-    const uint64_t id = load<uint64_t>(e, g_o.srv_owner);
-    const uint8_t *user = fn<GetFn>(g_o.user_get)(state + g_o.user_map, &id);
-    if (!user)
-        return {};
-    // { pointer, length }: the display name when there is one, else the user name. The text starts after two counts
-    const size_t at = load<uint64_t>(user, 0x30) && load<uint64_t>(user, 0x38) ? 0x30 : 0x18;
-    const char *text = load<const char *>(user, at);
-    const uint64_t size = load<uint64_t>(user, at + 8);
-    return text && size < 1000 ? std::string(text + 0x10, size) : std::string();
-}
 // Without the categories, nor the threads, which are channels too.
 uint64_t channel_count(const uint8_t *state, const uint8_t *e)
 {
@@ -89,7 +77,7 @@ Facts look(const void *client, uint64_t id, const Lines &l)
         if (load<uint32_t>(e, g_o.srv_boosts) == 1)
             boosts = load<uint32_t>(e, g_o.srv_boosts + 4);
         if (wants(K::kOwner))
-            f[K::kOwner] = owner_name(state, e);
+            f[K::kOwner] = user_name(g_o, g_base, state, load<uint64_t>(e, g_o.srv_owner));
         if (wants(K::kChannels))
             channels = channel_count(state, e);
         if (const uint8_t *table = load<const uint8_t *>(e, g_o.srv_roles))
@@ -171,6 +159,17 @@ SharedString keep_text(const std::string &text)
         texts = new std::unordered_map<std::string, char>;
     const std::string &s = texts->try_emplace(clean_text(text)).first->first;
     return {0x18, s.c_str(), s.size()};
+}
+std::string user_name(const bp::Offsets &o, uint64_t base, const uint8_t *state, uint64_t id)
+{
+    const uint8_t *user = ((GetFn)(base + o.user_get))(state + o.user_map, &id);
+    if (!user)
+        return {};
+    // { pointer, length }: the display name when there is one, else the user name. The text starts after two counts
+    const size_t at = load<uint64_t>(user, 0x30) && load<uint64_t>(user, 0x38) ? 0x30 : 0x18;
+    const char *text = load<const char *>(user, at);
+    const uint64_t size = load<uint64_t>(user, at + 8);
+    return text && size < 1000 ? std::string(text + 0x10, size) : std::string();
 }
 // The table is { groups, mask, room left, count }: see servers_read in account.cpp.
 const uint8_t *server_entry(const bp::Offsets &o, const uint8_t *state, uint64_t id)

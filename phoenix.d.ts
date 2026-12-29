@@ -228,8 +228,9 @@ declare const phoenix: {
         readonly hasPermissionsMenu: boolean;
         /**
          * Adds the permissions of a member to the menu of a right click on them: what they may do on the server, one menu per
-         * group, and the same for each of their roles. Channels can change these, and that is not shown. BetterPhoenix reads the
-         * roles itself: the mod gives the texts and does not see who was clicked. Null removes it.
+         * group, and the same for each of their roles. The menu of a channel, a category or a thread gets it too, with each role or
+         * member it changes the permissions for. BetterPhoenix reads all this itself: the mod gives the texts and does not see
+         * who or what was clicked. Null removes it.
          * Each text is 60 bytes at most. Throws when not available, or when another mod already has it.
          */
         setPermissionsMenu(
@@ -243,12 +244,17 @@ declare const phoenix: {
                 /** Instead of the groups, for those who can do everything. */
                 owner?: string;
                 administrator?: string;
-                /** When Discord has not loaded that member. */
+                /** When Discord has not loaded that member. Also the name of someone it does not know, on a channel. */
                 unknown?: string;
                 /** When nothing is allowed. */
                 none?: string;
                 /** Opens the list of the roles. */
                 roles?: string;
+                /** On a channel, in front of each permission it allows or denies. */
+                allowed?: string;
+                denied?: string;
+                /** On a channel that changes nothing. */
+                same?: string;
             } | null,
         ): void;
     };

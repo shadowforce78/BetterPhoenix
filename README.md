@@ -45,7 +45,7 @@ is kept for next time. The tab only puts `_` in front of the name of the folder,
 - `read-all` adds a small button above the server list that marks every server as read. Click it twice: it cannot be undone. Private
   messages are left alone. Inspired by DevilBro's ReadAllNotificationsButton for BetterDiscord.
 - `permissions-viewer` adds *Permissions* to the menu of a right click on a member of a server: what they may do there, and which
-  of their roles allows it. A channel can change these. Inspired by Zerebos' PermissionsViewer for BetterDiscord.
+  of their roles allows it. On a channel, it shows what is allowed and denied to each role or member. Inspired by Zerebos' PermissionsViewer for BetterDiscord.
 - `server-details` adds to the tooltip of a server: its owner, when it was created, when you joined, and how many members, channels,
   roles and boosts it has. Inspired by DevilBro's ServerDetails for BetterDiscord.
 - `saumons` makes salmon rain over Discord, and is a good example to start from.

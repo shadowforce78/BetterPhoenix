@@ -336,7 +336,7 @@ NATIVE(n_set_details)
     return JS_UNDEFINED;
 }
 NATIVE(n_has_permissions) { return JS_NewBool(c, !!P.set_permissions); }
-// nothing, or a flat list: the six texts, then for each group its name, how many permissions, and two texts for each one
+// nothing, or a flat list: the nine texts, then for each group its name, how many permissions, and two texts for each one
 NATIVE(n_set_permissions)
 {
     if (!P.set_permissions)
@@ -357,10 +357,10 @@ NATIVE(n_set_permissions)
         if (all.back().empty() || all.back().size() > kMaxDetailText)
             return JS_ThrowRangeError(c, "setPermissionsMenu: a text is empty or too long, %d bytes at most", (int)kMaxDetailText);
     }
-    if (all.size() < 6)
+    if (all.size() < 9)
         return JS_ThrowTypeError(c, "setPermissionsMenu: missing texts");
-    PermissionsMenu m{all[0], all[1], all[2], all[3], all[4], all[5], {}};
-    for (size_t i = 6; i + 1 < all.size();)
+    PermissionsMenu m{all[0], all[1], all[2], all[3], all[4], all[5], all[6], all[7], all[8], {}};
+    for (size_t i = 9; i + 1 < all.size();)
     {
         PermissionGroup g{all[i], {}};
         const size_t end = i + 2 + 2 * strtoul(all[i + 1].c_str(), nullptr, 10);

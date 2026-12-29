@@ -1,5 +1,6 @@
-// What a member may do on a server, in the menu of a right click on them. Only what is allowed is shown.
-// Rename, move or remove lines below: the menu follows. These are the permissions of the server; a channel can change them.
+// Permissions in the menu of a right click. On a member: what they may do on the server. On a channel: who it changes that for,
+// with what it allows and what it denies.
+// Rename, move or remove lines below: the menu follows.
 // The idea comes from PermissionsViewer, a BetterDiscord plugin by Zerebos. This is a new implementation.
 
 const { servers } = phoenix;
@@ -12,6 +13,10 @@ if (servers.hasPermissionsMenu) {
         unknown: 'Not loaded by Discord yet',
         none: 'No permission',
         roles: 'By role',
+        // on a channel, in front of what it changes for a role or a member
+        allowed: '✓',
+        denied: '✕',
+        same: 'Same as the server',
         groups: [
             {
                 label: 'Moderation',

@@ -36,6 +36,7 @@ X int t_setup(const uint32_t *v, uint64_t base, bp::Cave *cave, uint8_t *stubs, 
     details_init(g, base, cave, {[](uint64_t n) { return std::to_string(n); }, [](int64_t t) { return "@" + std::to_string(t); }, [](const std::string &s) { return "<" + s + ">"; }});
     h.tooltip = details_known();
     h.menu = member_hook(g, base);
+    h.room = channel_hook();
     return bp::make_patches(g, base, (uint64_t)cave, (uint64_t)stubs, h, stubs, p);
 }
 X uint32_t t_add(const char *l, size_t n, uint16_t i) { return ui_add(l, n, i); }
@@ -67,7 +68,7 @@ X void t_details(int first, int count) // that many kinds, from the first one
 }
 X void t_permissions(int on)
 {
-    const PermissionsMenu m{"Permissions", "Owner!", "Admin!", "Unknown", "None", "Roles", {{"Moderation", {{1, "Kick"}, {2, "Ban"}}}, {"Text", {{11, "Send"}, {14, "Embed"}, {52, "Slow"}}}}};
+    const PermissionsMenu m{"Permissions", "Owner!", "Admin!", "Unknown", "None", "Roles", "+", "-", "Same", {{"Moderation", {{1, "Kick"}, {2, "Ban"}}}, {"Text", {{11, "Send"}, {14, "Embed"}, {52, "Slow"}}}}};
     member_set(on ? &m : nullptr);
 }
 X int t_servers() { return servers_read(); }

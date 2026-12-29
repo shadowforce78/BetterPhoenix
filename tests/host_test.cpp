@@ -149,7 +149,7 @@ int main()
     p.set_permissions = [](const PermissionsMenu *x)
     {
         std::lock_guard g(mx);
-        rights = !x ? "" : x->label + "/" + x->owner + "/" + x->administrator + "/" + x->unknown + "/" + x->none + "/" + x->roles;
+        rights = !x ? "" : x->label + "/" + x->owner + "/" + x->administrator + "/" + x->unknown + "/" + x->none + "/" + x->roles + "/" + x->allowed + x->denied + x->same;
         for (size_t i = 0; x && i < x->groups.size(); i++)
         {
             rights += "|" + x->groups[i].label;
@@ -289,7 +289,7 @@ int main()
     host_enable("permissions-viewer", false);
     CHECK(menu([](auto &s) { return s.empty(); }));
     host_click(find("prend"));
-    CHECK(menu([](auto &s) { return s == "Permissions/Owner: everything/Administrator: everything/Not known/Nothing/R|G,21s,52b|V"; }));
+    CHECK(menu([](auto &s) { return s == "Permissions/Owner: everything/Administrator: everything/Not known/Nothing/R/\xe2\x9c\x93\xe2\x9c\x95Same as the server|G,21s,52b|V"; }));
     host_click(find("rend"));
     CHECK(menu([](auto &s) { return s.empty(); }));
     // panels and music: the favourite player first, commands for the right one, nothing left behind
