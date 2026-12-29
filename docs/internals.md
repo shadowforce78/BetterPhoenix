@@ -20,11 +20,13 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the patches: six for the buttons, ten for the two settings tabs, five for the themes |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
+| `src/core/account.cpp` | buttons next to the microphone, and the *Share my activity* setting |
+| `src/core/element.hpp` | layout of Discord's own elements, shared by the two files above |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
-| `src/core/page.cpp` | the *BetterPhoenix* and *Themes* tabs in the user settings: text and buttons |
+| `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text and buttons |
 | `src/core/manager.cpp` | what the *Themes* tab shows, and what its buttons do |
 | `src/core/dialogs.cpp` | the small windows of the manager: text, colour, file |
 | `src/common/theme_edit.hpp` | the block that the theme editor writes in a `.css` file |
@@ -99,6 +101,16 @@ developers. Opening it loads nothing and sends no event either, like page 0. Thr
 start of the filter that answers "visible" for this page only, and its content, which sets a flag and jumps to the content
 of page 0. `hook_page` reads the flag to know which text to draw.
 
+The *Mods* tab uses page 24, *Developer Options*, only shown to Discord's staff. It needs more care:
+
+- opening it sends an event, `developer_options_panel`. That code is replaced by a jump to what page 0 does: nothing;
+- it belongs to the *Staff Only* section, which would then appear with a single page. Our copy moves it to the last section;
+- the menu of the cog, at the bottom left, has a second copy of the section table. It now reads ours, so it lists the three
+  tabs too.
+
+Its buttons rename the folder of the mod, `_` in front meaning disabled, on the thread that runs the mods. There is no other
+list of disabled mods to keep in step. Without this page, the mods are listed in the first tab.
+
 The buttons are Discord's own button component. `hook_page` calls its constructor with an id and a label, sets three fields
 (click handler, look, size), and turns it into an element. The handler is a `Rc<dyn Fn>` that we lay out ourselves: a count
 that starts far from zero, so that Discord never frees it, and a table whose call entry is our function. That function only
@@ -156,6 +168,30 @@ the themes folder.
 `css.cpp` is a small CSS reader: comments, nested blocks, the cascade for selectors that target the whole page, `var()`
 and colour functions. Theme files are untrusted, so every recursion and expansion is bounded. `@import` is only followed
 by `BetterPhoenix.exe --theme`, over https, once. The DLL has no network code.
+
+## The account row and the activity setting
+
+**Buttons.** One function builds the row at the bottom left, and adds the microphone to it. That call is the only patch:
+`hook_append` adds our buttons, then does what the call did. The row is not made of GPUI elements, but it accepts a
+*component*: a name and a closure that returns an element. Discord wraps the outline of a message the same way, which
+gives the three functions we need. The buttons are Discord's own, with an icon only, like its closing crosses.
+
+The name of the component contains a version number. It changes with every update, so that nothing drawn from the old
+buttons is kept.
+
+**Setting.** BetterPhoenix never talks to Discord's servers and never sees the token. It calls the functions behind
+Discord's own settings pages, on the interface thread, between two messages:
+
+1. The account is found from the view of the server list. Its two numbers are saved at each draw, along with `App`. This
+   gives the account of the window, even with several of them.
+2. Reading takes the same lock as the *Activity privacy* page, and asks for the same key as its switch.
+3. Writing gives the name `status.show_current_game` and a boolean to the function that saves a setting by name.
+
+The locator only accepts this if both ends meet: the code that handles that name must write the byte that the switch
+reads. The setting is read every second, because it can change elsewhere. Writes are limited to one per second.
+
+The API is deliberately limited to this setting. Giving mods a way to write any setting would let them change who can
+contact the user, for example.
 
 ## Finding addresses
 
@@ -239,7 +275,7 @@ Python with `pefile` and `capstone` is enough. Scanning the 330 MB of code is mu
 | `tests/host_test.cpp` | mod engine: isolation, limits, timers, storage, reload | yes |
 | `tests/css_test.cpp` | theme files: colours, cascade, variables, damaged files, `@import`, theme editor | yes |
 | `tests/locate_test.cpp` | address search on a real executable | no |
-| `tests/emulate.py` | compiled button, settings tab (clicks included) and theme code against Discord's own code, in the Unicorn emulator | no |
+| `tests/emulate.py` | compiled buttons, settings tab (clicks included), theme and activity code against Discord's own code, in the Unicorn emulator | no |
 
 The last two need a copy of `Discord.exe`, which cannot be distributed. Run them on Linux or WSL before changing
 `locate.hpp`, `patch.hpp`, `ui.cpp`, `page.cpp` or `theme.cpp`:
@@ -248,7 +284,7 @@ The last two need a copy of `Discord.exe`, which cannot be distributed. Run them
 pip install ziglang unicorn pefile capstone
 g++ -std=c++20 -O2 tests/locate_test.cpp -o /tmp/locate
 /tmp/locate Discord.exe /tmp/offsets.txt
-python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/theme.cpp src/core/css.cpp
+python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/account.cpp src/core/theme.cpp src/core/css.cpp
 python tests/emulate.py Discord.exe /tmp/offsets.txt /tmp/ui_shim.dll
 ```
 

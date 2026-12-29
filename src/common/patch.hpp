@@ -25,11 +25,14 @@ namespace bp
         uint16_t icons[kMaxPageCount];
         uint8_t pages[kMaxPages]; // pages of the last section, plus ours
         char name[16];
+        uint8_t staff[kMaxPages]; // pages of the section that loses one, for the third tab
         char alt_name[16];
-        uint8_t tab; // 1 when the page being drawn is the second tab
+        char mods_name[16];
+        uint8_t tab; // the page being drawn: 0, 1 for the second tab, 2 for the third
         // Custom themes
         uint64_t themes;          // Discord's theme table, or our copy
         uint64_t app, app_borrow; // gpui's App and the state of its RefCell, saved each time the server list is drawn
+        uint64_t view;            // the two 32 bit numbers of the view that draws it: they lead to the account in use
     };
 
     struct Hooks
@@ -37,12 +40,13 @@ namespace bp
         uint64_t row, text, draw; // fonctions du coeur
         uint64_t page;            // content of the settings tab, 0 = no tab
         bool themes;              // Cave::themes is ready
+        uint64_t account;         // buttons next to the microphone one, 0 = none
     };
 
-    constexpr int kMaxPatches = 21; // 6 for the buttons, 7 + 3 for the settings tabs, 5 for the themes
-    constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes";
+    constexpr int kMaxPatches = 26; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row
+    constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes", kModsName[] = "Mods";
     static_assert(sizeof(Cave) <= 4096 && sizeof kPageName <= sizeof(Cave::name));
-    constexpr size_t kStubBytes = 192;
+    constexpr size_t kStubBytes = 256;
 
     // returns the number of patches
     // base : adresse de l'exe ; cave / stubs : adresses des deux zones ; stub : contenu a ecrire dans la zone des relais
@@ -56,12 +60,12 @@ namespace bp
             memcpy(d, &v, 4);
         };
         // relais : jmp [rip+0] ; adresse
-        const uint64_t target[4] = {h.row, h.text, h.draw, h.page};
-        for (int i = 0; i < 4; i++)
+        const std::pair<int, uint64_t> relays[] = {{0, h.row}, {16, h.text}, {32, h.draw}, {48, h.page}, {192, h.account}};
+        for (auto &[at, target] : relays)
         {
             static const uint8_t jmp[6] = {0xff, 0x25, 0, 0, 0, 0};
-            memcpy(stub + 16 * i, jmp, 6);
-            memcpy(stub + 16 * i + 6, &target[i], 8);
+            memcpy(stub + at, jmp, 6);
+            memcpy(stub + at + 6, &target, 8);
         }
         // fin de boucle : cmp qword [rsi+r13], 0 ; je fin ; jmp suite
         uint8_t *l = stub + 64;
@@ -73,16 +77,20 @@ namespace bp
         l[11] = 0xe9;
         put32(l + 12, la + 16, base + o.loop_cmp + 10);
 
-        // server list: mov rax, [r8] ; mov [app], rax ; mov rax, [rax-8] ; mov [app_borrow], rax ; jmp to the original.
-        // rax is free at a function call, and r8 is a context, whose first field is app.
+        // server list: mov rax, [r8] ; mov [app], rax ; mov rax, [rax-8] ; mov [app_borrow], rax ;
+        // mov rax, [r8+8] ; mov [view], rax ; jmp to the original.
+        // rax is free at a function call, and r8 is a context, whose fields are app and the numbers of the view.
         uint8_t *a = stub + 80;
         const uint64_t aa = stubs + 80;
         static const uint8_t save[21] = {0x49, 0x8b, 0x00, 0x48, 0x89, 0x05, 0, 0, 0, 0, 0x48, 0x8b, 0x40, 0xf8, 0x48, 0x89, 0x05};
         memcpy(a, save, sizeof save);
         put32(a + 6, aa + 10, cave + offsetof(Cave, app));
         put32(a + 17, aa + 21, cave + offsetof(Cave, app_borrow));
-        a[21] = 0xe9;
-        put32(a + 22, aa + 26, base + o.theme_rail);
+        static const uint8_t view[7] = {0x49, 0x8b, 0x40, 0x08, 0x48, 0x89, 0x05};
+        memcpy(a + 21, view, sizeof view);
+        put32(a + 28, aa + 32, cave + offsetof(Cave, view));
+        a[32] = 0xe9;
+        put32(a + 33, aa + 37, base + o.theme_rail);
 
         int n = 0;
         auto add = [&](uint32_t rva, std::initializer_list<uint8_t> old, std::initializer_list<uint8_t> neu, uint8_t len,
@@ -115,6 +123,8 @@ namespace bp
             j.expect[0] = 0x75, j.expect[1] = 0x11;
             j.bytes[0] = 0xeb, j.bytes[1] = 0x11;
         }
+        if (h.account && o.row_append)
+            add(o.row_append, {0xe8}, {0xe8}, 5, stubs + 192);
         if (!h.page || !o.page_call)
             return n;
 
@@ -126,9 +136,9 @@ namespace bp
         add(o.page_icon_lea, {0x48, 0x8d, 0x0d}, {0x48, 0x8d, 0x0d}, 7, cave + offsetof(Cave, icons));
         add(o.page_call, {0xe8}, {0xe8}, 5, stubs + 48);
         // label: lea rdx, name ; mov r8d, length ; jmp to the code that returns a plain string
-        auto label = [&](uint32_t rva, size_t name, uint32_t len)
+        auto label = [&](uint32_t rva, size_t name, uint32_t len, uint8_t lea = 0x05)
         {
-            add(rva, {0x48, 0x8d, 0x05}, {0x48, 0x8d, 0x15}, 18, cave + name);
+            add(rva, {0x48, 0x8d, lea}, {0x48, 0x8d, 0x15}, 18, cave + name);
             uint8_t *b = p[n - 1].bytes;
             b[7] = 0x41, b[8] = 0xb8;
             memcpy(b + 9, &len, 4);
@@ -146,20 +156,34 @@ namespace bp
             return n;
 
         // second tab. Its label, then its visibility:
-        //   cmp cl, page ; je yes ; (the instruction we replace) ; jmp back ; yes: mov al, 1 ; ret
+        //   cmp cl, page ; je yes ; cmp cl, third page ; je yes ; (the instruction we replace) ; jmp back ; yes: mov al, 1 ; ret
+        // Without a third tab, the second test repeats the first.
         label(o.page_alt_label, offsetof(Cave, alt_name), sizeof kAltName - 1);
-        static const uint8_t visible[23] = {0x80, 0xf9, 0, 0x74, 15, 0x49, 0xb8, 0, 0, 0, 0, 0, 0, 0, 1, 0xe9, 0, 0, 0, 0, 0xb0, 1, 0xc3};
+        static const uint8_t visible[28] = {0x80, 0xf9, 0, 0x74, 20, 0x80, 0xf9, 0, 0x74, 15, 0x49, 0xb8, 0, 0, 0, 0, 0, 0, 0, 1, 0xe9, 0, 0, 0, 0, 0xb0, 1, 0xc3};
         uint8_t *s = stub + 128;
         memcpy(s, visible, sizeof visible);
         s[2] = (uint8_t)o.page_alt;
-        put32(s + 16, stubs + 128 + 20, base + o.page_visible + 10);
+        s[7] = (uint8_t)(o.page_mods ? o.page_mods : o.page_alt);
+        put32(s + 21, stubs + 128 + 25, base + o.page_visible + 10);
         add(o.page_visible, {0x49, 0xb8, 0, 0, 0, 0, 0, 0, 0, 1}, {0xe9}, 10, stubs + 128);
-        // its content: mov byte [tab], 1 ; jmp to the content of page 0, where hook_page reads tab
-        s = stub + 160;
-        s[0] = 0xc6, s[1] = 0x05, s[6] = 1, s[7] = 0xe9;
-        put32(s + 2, stubs + 160 + 7, cave + offsetof(Cave, tab));
-        put32(s + 8, stubs + 160 + 12, base + o.page_case);
-        add(o.page_alt_case, {0x48, 0x89, 0xf9, 0xe8}, {0xe9}, 5, stubs + 160);
+        // its content: mov byte [tab], number ; jmp to the content of page 0, where hook_page reads tab
+        auto content = [&](uint32_t rva, size_t at, uint8_t number)
+        {
+            uint8_t *c = stub + at;
+            c[0] = 0xc6, c[1] = 0x05, c[6] = number, c[7] = 0xe9;
+            put32(c + 2, stubs + at + 7, cave + offsetof(Cave, tab));
+            put32(c + 8, stubs + at + 12, base + o.page_case);
+            add(rva, {0x48, 0x89, 0xf9, 0xe8}, {0xe9}, 5, stubs + at);
+        };
+        content(o.page_alt_case, 160, 1);
+        if (!o.page_mods)
+            return n;
+
+        // third tab: same thing, and opening it does what opening page 0 does. The cog's menu reads our sections too.
+        label(o.page_mods_label, offsetof(Cave, mods_name), sizeof kModsName - 1, 0x15);
+        content(o.page_mods_case, 208, 2);
+        add(o.page_mods_load, {0x48, 0x8d, 0x15}, {0xe9}, 7, base + o.page_load);
+        add(o.page_menu_lea, {0x4c, 0x8d, 0x2d}, {0x4c, 0x8d, 0x2d}, 7, sections);
         return n;
     }
 } // namespace bp

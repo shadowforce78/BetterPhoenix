@@ -16,8 +16,8 @@ Windows 10 or later, 64-bit.
 
 1. Download the latest zip from the Releases page and extract it anywhere.
 2. Open Discord.
-3. Run `BetterPhoenix.exe`. Buttons added by mods appear at the very bottom of the server list.
-4. Open the user settings: the **BetterPhoenix** tab, at the bottom of the list, shows the version and the loaded mods. The **Themes** tab below it creates, downloads, edits, enables and disables themes.
+3. Run `BetterPhoenix.exe`. Buttons added by mods appear at the very bottom of the server list, or next to the microphone button.
+4. Open the user settings: the **BetterPhoenix** tab, at the bottom of the list, shows the version. The **Mods** tab below it enables and disables mods. The **Themes** tab creates, downloads, edits, enables and disables themes.
 
 Nothing on disk is changed in Discord's folder. Restarting Discord removes everything, so run `BetterPhoenix.exe` again
 after a restart, or keep it running in the background:
@@ -33,8 +33,12 @@ The executable is not signed, so Windows or an antivirus may show a warning.
 
 ## Mods
 
-Each folder in `mods/` is a mod. Rename a folder so that it starts with `_` to disable it. The included `saumons` mod
-makes salmon rain over Discord, and is a good example to start from.
+Each folder in `mods/` is a mod. Enable or disable them in the **Mods** tab of Discord's settings: it applies right away, and
+is kept for next time. The tab only puts `_` in front of the name of the folder, which you can also do by hand. Two mods are included:
+
+- `game-activity-toggle` adds a button next to the microphone that shows or hides the game you are playing. It is red
+  while the game is hidden. Inspired by DevilBro's GameActivityToggle for BetterDiscord.
+- `saumons` makes salmon rain over Discord, and is a good example to start from.
 
 To write your own, read **[Writing mods](docs/writing-mods.md)**. The short version:
 
@@ -59,7 +63,7 @@ Look at `betterphoenix.log`, next to the executable. It is cleared each time Dis
 
 - **The version is not supported**: Discord was updated and its code changed too much. Nothing was installed. Please
   open an issue with the full output of `BetterPhoenix.exe --check`.
-- **The settings tab is missing**: this version of Discord changed its settings code. Mods still work.
+- **The settings tabs are missing**: this version of Discord changed its settings code. Mods still work.
 - **A theme does nothing**: `betterphoenix.log` tells how many colours were found in it, and must then say `theme applied`. With a Nitro gradient theme,
   switch to one of the four standard themes.
 - **A button is missing**: switch to another server so that Discord redraws the list, then check the log for errors.

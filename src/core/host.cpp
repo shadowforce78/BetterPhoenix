@@ -15,6 +15,7 @@ extern "C"
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <thread>
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
@@ -30,6 +31,8 @@ fs::path g_mods, g_data;
 std::mutex g_mutex;
 std::condition_variable g_wake;
 std::deque<uint32_t> g_clicks;
+std::deque<std::pair<std::string, bool>> g_switches; // host_enable
+int g_activity = -1; // last value given by host_activity
 bool g_stop;
 
 std::string utf8(const fs::path &p)
@@ -98,7 +101,7 @@ bool inside(const fs::path &dir, const std::string &rel, fs::path &out)
 
 struct Mod
 {
-    std::string id, name, version, author;
+    std::string id, name, version, author, description;
     fs::path dir;
     JSRuntime *rt = nullptr;
     JSContext *ctx = nullptr;
@@ -147,6 +150,8 @@ void report(Mod &m)
 }
 
 // ---- fonctions natives visibles par le prelude
+bool account_button(uint32_t b) { return b >> 31; } // the two kinds of ids never overlap
+void remove_button(uint32_t b) { account_button(b) ? P.remove_account_button(b) : P.remove_button(b); }
 #define NATIVE(name) JSValue name(JSContext *c, JSValueConst, int, [[maybe_unused]] JSValueConst *a)
 
 NATIVE(n_log)
@@ -171,6 +176,14 @@ NATIVE(n_add)
     uint16_t i;
     if (!button_args(c, a[0], a[1], l, i))
         return JS_EXCEPTION;
+    if (JS_ToBool(c, a[2]) && P.add_account_button) // without it, the server list is the next best place
+    {
+        const uint32_t b = P.add_account_button(l, i, JS_ToBool(c, a[3]));
+        if (!b)
+            return JS_ThrowRangeError(c, "no room left next to the microphone (8 buttons in total)");
+        mod(c).buttons.insert(b);
+        return JS_NewUint32(c, b);
+    }
     uint32_t b = P.add_button(l, i);
     if (!b)
         return JS_ThrowRangeError(c, "plus de place dans la barre (32 boutons au total)");
@@ -185,7 +198,7 @@ NATIVE(n_update)
     JS_ToUint32(c, &b, a[0]);
     if (!button_args(c, a[1], a[2], l, i))
         return JS_EXCEPTION;
-    if (!mod(c).buttons.count(b) || !P.update_button(b, l, i))
+    if (!mod(c).buttons.count(b) || !(account_button(b) ? P.update_account_button(b, l, i, JS_ToBool(c, a[3])) : P.update_button(b, l, i)))
         return JS_ThrowInternalError(c, "bouton introuvable");
     return JS_UNDEFINED;
 }
@@ -194,7 +207,21 @@ NATIVE(n_remove)
     uint32_t b = 0;
     JS_ToUint32(c, &b, a[0]);
     if (mod(c).buttons.erase(b))
-        P.remove_button(b);
+        remove_button(b);
+    return JS_UNDEFINED;
+}
+NATIVE(n_activity)
+{
+    if (!P.set_activity)
+        return JS_NULL;
+    std::lock_guard l(g_mutex);
+    return g_activity < 0 ? JS_NULL : JS_NewBool(c, g_activity == 1);
+}
+NATIVE(n_set_activity)
+{
+    if (!P.set_activity)
+        return JS_ThrowInternalError(c, "the activity setting is not available for this version of Discord");
+    P.set_activity(JS_ToBool(c, a[0]));
     return JS_UNDEFINED;
 }
 NATIVE(n_rain)
@@ -297,7 +324,7 @@ int interrupt(JSContext *, void *p)
 void unload(Mod &m)
 {
     for (uint32_t b : m.buttons)
-        P.remove_button(b);
+        remove_button(b);
     m.buttons.clear();
     m.timers.clear();
     if (m.ctx)
@@ -359,7 +386,8 @@ void call(Mod &m, const char *what, uint32_t id)
     settle(m, r);
 }
 
-bool load(Mod &m)
+// only_info: a disabled mod, whose mod.json is read but whose code never runs
+bool load(Mod &m, bool only_info = false)
 {
     std::string manifest, code;
     if (!read_file(m.dir / "mod.json", manifest))
@@ -397,7 +425,12 @@ bool load(Mod &m)
         return s;
     };
     std::string api = field("api"), main = field("main"), name = field("name"), version = field("version");
-    m.name = name, m.version = version, m.author = field("author");
+    m.name = name, m.version = version, m.author = field("author"), m.description = field("description");
+    if (only_info)
+    {
+        JS_FreeValue(c, info);
+        return unload(m), true;
+    }
     if (main.empty())
         main = "index.js";
     fs::path entry;
@@ -413,9 +446,10 @@ bool load(Mod &m)
         const char *name;
         JSCFunction *fn;
         int args;
-    } natives[] = {{"log", n_log, 2},           {"addButton", n_add, 2},     {"updateButton", n_update, 3},
+    } natives[] = {{"log", n_log, 2},           {"addButton", n_add, 4},     {"updateButton", n_update, 4},
                    {"removeButton", n_remove, 1}, {"rain", n_rain, 3},         {"setTimer", n_set_timer, 2},
-                   {"clearTimer", n_clear_timer, 1}, {"readStore", n_read_store, 0}, {"writeStore", n_write_store, 1}};
+                   {"clearTimer", n_clear_timer, 1}, {"readStore", n_read_store, 0}, {"writeStore", n_write_store, 1},
+                   {"activity", n_activity, 0}, {"setActivity", n_set_activity, 1}};
     JSValue N = JS_NewObject(c), I = JS_NewObject(c), icons = JS_NewArray(c);
     for (auto &f : natives)
         JS_SetPropertyStr(c, N, f.name, JS_NewCFunction(c, f.fn, f.name, f.args));
@@ -467,14 +501,19 @@ struct Slot
 std::map<std::string, Slot> g_slots;
 std::vector<ModInfo> g_known; // last list given to mods_changed
 
-void refresh(bool first)
+bool disabled(const std::string &id) { return id[0] == '_'; }
+std::string plain(const std::string &id) { return id.substr(std::min(id.find_first_not_of('_'), id.size())); }
+
+// settled: a folder that does not need to be watched any longer before it is loaded
+void refresh(bool first, const std::string &settled = "")
 {
     std::set<std::string> present;
     std::error_code ec;
     for (fs::directory_iterator it(g_mods, ec), end; !ec && it != end; it.increment(ec))
     {
         std::string id = utf8(it->path().filename());
-        if (!it->is_directory(ec) || id[0] == '_' || id[0] == '.')
+        const bool off = disabled(id);
+        if (!it->is_directory(ec) || id[0] == '.' || (off && !fs::exists(it->path() / "mod.json", ec)))
             continue;
         uint64_t p = fingerprint(it->path());
         bool known = g_slots.count(id);
@@ -483,7 +522,7 @@ void refresh(bool first)
         if (known && p == s.print)
             continue;
         // attendre que le dossier ne bouge plus entre deux passages : un editeur ecrit parfois en plusieurs fois
-        if (!first && p != s.seen)
+        if (!first && id != settled && p != s.seen)
         {
             s.seen = p;
             continue;
@@ -491,13 +530,16 @@ void refresh(bool first)
         if (s.mod)
         {
             unload(*s.mod);
-            P.log("[" + id + "] rechargement");
+            if (!off)
+                P.log("[" + id + "] rechargement");
         }
         s.print = s.seen = p;
         s.mod = std::make_unique<Mod>();
         s.mod->id = id;
         s.mod->dir = it->path();
-        if (!valid_id(id))
+        if (off)
+            load(*s.mod, true);
+        else if (!valid_id(id))
             s.mod->log("erreur", "nom de dossier invalide (minuscules, chiffres, - et _)");
         else
             load(*s.mod);
@@ -510,7 +552,8 @@ void refresh(bool first)
             if (it->second.mod)
             {
                 unload(*it->second.mod);
-                P.log("[" + it->first + "] retire");
+                if (!disabled(it->first))
+                    P.log("[" + it->first + "] retire");
             }
             it = g_slots.erase(it);
         }
@@ -518,10 +561,37 @@ void refresh(bool first)
     std::vector<ModInfo> now;
     for (auto &[id, s] : g_slots)
         if (s.mod)
-            now.push_back({id, s.mod->name, s.mod->version, s.mod->author, s.mod->ctx && !s.mod->dead});
+            now.push_back({id, s.mod->name, s.mod->version, s.mod->author, s.mod->description, s.mod->ctx && !s.mod->dead, !disabled(id)});
+    // a mod keeps its place in the list when it is disabled
+    std::sort(now.begin(), now.end(), [](const ModInfo &a, const ModInfo &b) { return std::pair(plain(a.id), a.id) < std::pair(plain(b.id), b.id); });
     if (P.mods_changed && (first || now != g_known))
         P.mods_changed(now);
     g_known = std::move(now);
+}
+
+// The name of the folder is what counts, as when it is renamed by hand: nothing else has to be saved.
+std::string enable(const std::string &id, bool on)
+{
+    const std::string to = on ? plain(id) : "_" + plain(id);
+    if (!g_slots.count(id)) // a click may be older than the folder
+        return "This mod is not there any more.";
+    if (to == id)
+        return "";
+    if (on && !valid_id(to))
+        return "The folder \"" + to + "\" must be renamed first: lowercase letters, digits, - and _ only.";
+    std::error_code ec;
+    const fs::path from = g_mods / fs::path(std::u8string(id.begin(), id.end())), dest = g_mods / fs::path(std::u8string(to.begin(), to.end()));
+    if (fs::exists(dest, ec))
+        return "Another folder is already called \"" + to + "\".";
+    for (int i = 0; i < 10; i++, std::this_thread::sleep_for(std::chrono::milliseconds(50)))
+        if (fs::rename(from, dest, ec); !ec)
+        {
+            P.log("[" + plain(id) + "] " + (on ? "enabled" : "disabled"));
+            refresh(false, to);
+            return "";
+        }
+    P.log("[" + plain(id) + "] cannot rename the folder: " + ec.message());
+    return "Cannot rename the folder \"" + id + "\": is a file of this mod open in another program?";
 }
 } // namespace
 
@@ -534,6 +604,7 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
     fs::create_directories(data, ec);
     refresh(true);
     on_ready();
+    int activity = -1; // what the mods just loaded may have seen: tell them if it is known since
     auto next_scan = Clock::now() + std::chrono::seconds(1);
     for (;;)
     {
@@ -543,13 +614,28 @@ void host_run(const fs::path &mods, const fs::path &data, Platform platform, con
                 for (auto &t : s.mod->timers)
                     until = std::min(until, t.second);
         std::deque<uint32_t> clicks;
+        std::deque<std::pair<std::string, bool>> switches;
+        bool changed;
         {
             std::unique_lock l(g_mutex);
-            g_wake.wait_until(l, until, [] { return g_stop || !g_clicks.empty(); });
+            g_wake.wait_until(l, until, [&] { return g_stop || !g_clicks.empty() || !g_switches.empty() || g_activity != activity; });
             if (g_stop)
                 break;
             clicks.swap(g_clicks);
+            switches.swap(g_switches);
+            changed = g_activity != activity;
+            activity = g_activity;
         }
+        for (auto &[id, on] : switches)
+        {
+            const std::string why = enable(id, on);
+            if (P.mods_switched)
+                P.mods_switched(why);
+        }
+        if (changed)
+            for (auto &[id, s] : g_slots)
+                if (s.mod)
+                    call(*s.mod, "activity", 0);
         for (uint32_t b : clicks)
             for (auto &[id, s] : g_slots)
                 if (s.mod && s.mod->buttons.count(b))
@@ -588,6 +674,23 @@ void host_click(uint32_t button)
         std::lock_guard l(g_mutex);
         if (g_clicks.size() < 256)
             g_clicks.push_back(button);
+    }
+    g_wake.notify_one();
+}
+void host_enable(const std::string &id, bool on)
+{
+    {
+        std::lock_guard l(g_mutex);
+        if (g_switches.size() < 16)
+            g_switches.emplace_back(id, on);
+    }
+    g_wake.notify_one();
+}
+void host_activity(int state)
+{
+    {
+        std::lock_guard l(g_mutex);
+        g_activity = state;
     }
     g_wake.notify_one();
 }

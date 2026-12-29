@@ -42,6 +42,9 @@ phoenix.ui.addServerButton({
 });
 ```
 
+The name, version, author and description of `mod.json` are shown in the *Mods* tab of Discord's settings, where the mod can
+be disabled. Disabling it renames its folder to `_hello`; its stored values are kept.
+
 The first line is optional. It gives you autocompletion in VS Code.
 
 **Save, and the mod reloads by itself** within a few seconds, without restarting Discord. If the list does not change,
@@ -61,6 +64,31 @@ Adds a button at the bottom of the server list and returns it.
 
 The returned button has `label`, `icon` and `onClick`, which you can assign at any time, and `remove()`. All mods share
 32 buttons; adding one more throws an error.
+
+### `phoenix.ui.addAccountButton({ label, icon, danger, onClick })`
+
+Adds a button at the bottom left, before the microphone one. Same options as above, plus `danger`: `true` makes it red,
+like the microphone button when it is off. The label is not drawn: it is there for screen readers.
+
+The returned button also has `danger`, and `update({ label, icon, danger })` to change several things at once.
+
+All mods share 8 of these buttons. On a Discord version where this row is unknown, the button goes to the server list
+instead, without the red.
+
+### `phoenix.activity`
+
+The *Share my activity* setting of the account: whether others see the game you are playing.
+
+| Member | Notes |
+|---|---|
+| `shared` | `true`, `false`, or `null` when it is not known yet or not available |
+| `setShared(value)` | changes it, `true` or `false`. Discord saves it, so it applies to all the user's devices |
+| `onChange(handler)` | called after each change, wherever it was made. Returns a function that stops it |
+
+`setShared` returns before the setting has changed: update your interface in `onChange`. There is at most one change per
+second, and only the last request counts. Change it only when the user asks, for example in a click.
+
+`mods/game-activity-toggle` uses both of these.
 
 ### `phoenix.ui.icons`
 
@@ -126,7 +154,8 @@ JavaScript libraries work if you copy them into the mod folder.
 Mods are isolated so that installing one does not put an account at risk. Each mod runs in its own JavaScript engine,
 and:
 
-- has no network access, and no access to Discord's memory, messages or account;
+- has no network access, and no access to Discord's memory, messages or account. The only setting of the account it can
+  read or change is the one of `phoenix.activity`;
 - can only read files in its own folder, through `import` and `rain`;
 - is limited to 64 MB of memory;
 - is stopped if it blocks for more than 2 seconds. Split long work with `setTimeout`;

@@ -129,6 +129,10 @@ namespace
                         printf("No themes for this version: %s\n", l.theme_error().c_str());
                     if (!l.button_error().empty())
                         printf("No buttons in the settings tabs for this version: %s\n", l.button_error().c_str());
+                    if (!l.activity_error().empty())
+                        printf("Activity setting not available for this version: %s\n", l.activity_error().c_str());
+                    if (!l.account_error().empty())
+                        printf("No buttons next to the microphone for this version: %s\n", l.account_error().c_str());
                     if (!l.glass_error().empty())
                         printf("No picture behind Discord for this version: %s\n", l.glass_error().c_str());
                 }

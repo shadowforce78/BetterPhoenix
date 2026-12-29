@@ -5,6 +5,7 @@
 //   mods charges : au message suivant, on applique les patchs. On est alors sur le thread d'interface, entre deux
 //                  messages : rien n'est en train d'etre dessine.
 // Aucun fichier de Discord n'est modifie. Le redemarrer enleve tout.
+#include "account.hpp"
 #include "effects.hpp"
 #include "glass.hpp"
 #include "host.hpp"
@@ -13,7 +14,9 @@
 #include "theme.hpp"
 #include "ui.hpp"
 #include <atomic>
+#include <algorithm>
 #include <mutex>
+#include <shellapi.h>
 #include <string>
 
 #define BP_STR2(x) #x
@@ -121,6 +124,7 @@ bool apply()
     bp::Hooks hooks = ui_hooks();
     hooks.page = page_hook();
     hooks.themes = g_themes;
+    hooks.account = g_themes ? account_hook() : 0;
     const int count = bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, hooks, stub, p);
     for (int i = 0; i < count; i++) // tout verifier avant d'ecrire quoi que ce soit
         if (memcmp(g_exe + p[i].rva, p[i].expect, p[i].mask))
@@ -165,6 +169,33 @@ std::vector<PageLine> about_themes(const std::vector<ThemeInfo> &themes, const s
     return manager_page(themes, reloaded.empty() ? "" : "Last change at " + reloaded + (g_applied.empty() ? ", waiting for Discord." : ", " + g_applied + "."), g_gradient);
 }
 
+// content of the Mods tab
+std::vector<PageLine> about_mods(const std::vector<ModInfo> &mods, const std::string &problem)
+{
+    std::vector<PageLine> v{{bp::kTextHeading, "Mods"}, {bp::kTextBody, "Each folder in the mods folder is a mod. Changes apply right away, and are kept for next time."}};
+    if (!problem.empty())
+        v.push_back({bp::kTextBody, problem});
+    if (page_has_buttons())
+        v.push_back({0, "", {{"Open the folder", "mods-folder", ""}}});
+    else
+        v.push_back({bp::kTextSmall, "Put _ in front of the name of a folder to disable a mod. Folder: " + folder(L"mods")});
+    if (mods.empty())
+        v.push_back({bp::kTextTitle, "No mods yet"});
+    for (auto &m : mods)
+    {
+        v.push_back({bp::kTextTitle, (m.name.empty() ? m.id : m.name) + (m.running ? " (enabled)" : "")});
+        if (!m.description.empty())
+            v.push_back({bp::kTextBody, m.description});
+        std::string about = m.version.empty() ? "" : "Version " + m.version;
+        if (!m.author.empty())
+            about += (about.empty() ? "By " : " by ") + m.author;
+        about += about.empty() ? "" : ". ";
+        v.push_back({bp::kTextSmall, about + (m.running ? "Running." : m.enabled ? "Stopped by an error, see betterphoenix.log." : "Disabled.")});
+        v.push_back({0, "", {{m.enabled ? "Disable" : "Enable", m.enabled ? "mod-off" : "mod-on", m.id, m.enabled ? PageButton::kSecondary : PageButton::kPrimary}}});
+    }
+    return v;
+}
+
 // content of the main tab
 std::vector<PageLine> about(const std::string &discord, const std::vector<ModInfo> &mods)
 {
@@ -173,30 +204,26 @@ std::vector<PageLine> about(const std::string &discord, const std::vector<ModInf
     std::vector<PageLine> v{{bp::kTextHeading, "BetterPhoenix " BP_VERSION_TEXT},
                             {bp::kTextBody, "Mod loader for Discord Phoenix. Not affiliated with Discord."},
                             {bp::kTextBody, "Discord " + discord + " (build " + build + ")"},
-                            {bp::kTextHeading, "Mods (" + std::to_string(mods.size()) + ")"}};
-    if (mods.empty())
-        v.push_back({bp::kTextBody, "No mods installed."});
-    for (auto &m : mods)
-    {
-        v.push_back({bp::kTextTitle, (m.name.empty() ? m.id : m.name) + (m.version.empty() ? "" : " " + m.version)});
-        std::string by = m.author.empty() ? "" : "By " + m.author + ". ";
-        v.push_back({bp::kTextSmall, by + (m.running ? "Running." : "Stopped, see betterphoenix.log.")});
-    }
-    v.push_back({bp::kTextSmall, "Mods folder: " + folder(L"mods")});
+                            {bp::kTextBody, std::to_string(std::count_if(mods.begin(), mods.end(), [](auto &m) { return m.running; })) + " of " +
+                                                std::to_string(mods.size()) + (mods.size() == 1 ? " mod" : " mods") + " running." +
+                                                (page_has_mods() ? " See the Mods tab." : "")}};
     v.push_back({bp::kTextSmall, "github.com/shadowforce78/BetterPhoenix"});
     return v;
 }
 
 // The tabs show what three threads know: mods, themes, and Discord's own for the result of a refresh.
-void show(const std::vector<ModInfo> *mods, const std::vector<ThemeInfo> *themes, const std::string *applied)
+void show(const std::vector<ModInfo> *mods, const std::vector<ThemeInfo> *themes, const std::string *applied, const std::string *mods_problem = nullptr)
 {
     static std::vector<ModInfo> all_mods;
+    static std::string problem;
     static std::vector<ThemeInfo> all_themes;
     static std::string reloaded;
     static const std::string version = discord_version();
     std::lock_guard l(g_tabs);
     if (mods)
         all_mods = *mods;
+    if (mods_problem)
+        problem = *mods_problem;
     if (themes)
     {
         SYSTEMTIME t;
@@ -208,6 +235,11 @@ void show(const std::vector<ModInfo> *mods, const std::vector<ThemeInfo> *themes
     if (applied)
         g_applied = *applied;
     auto lines = about(version, all_mods);
+    const auto list = about_mods(all_mods, problem);
+    if (page_has_mods())
+        page_set(kTabMods, list);
+    else
+        lines.insert(lines.end(), list.begin(), list.end());
     const auto more = about_themes(all_themes, reloaded);
     if (page_has_themes())
         page_set(kTabThemes, more);
@@ -218,10 +250,55 @@ void show(const std::vector<ModInfo> *mods, const std::vector<ThemeInfo> *themes
 
 // Discord's thread, between two messages: the only place where its themes may be computed again
 constexpr UINT kRefresh = WM_APP + 1, kRedraw = WM_APP + 2; // kRedraw: only the content of our tabs changed
+constexpr UINT kRedrawSoon = WM_APP + 3; // same, but many of these in a row make one: mods can send as many as they like
+constexpr UINT kActivity = WM_APP + 4;   // wParam: 0 hide the activity, 1 share it, 2 start watching it
+
+// Follows the activity setting, and changes it when a mod asks. Called by a timer, on Discord's thread.
+void watch_activity(HWND w, int wanted)
+{
+    static int pending = -1, last = -2, expected = -1;
+    static ULONGLONG since, written;
+    const ULONGLONG now = GetTickCount64();
+    if (wanted >= 0)
+        pending = wanted, since = now;
+    if (g_state == kDone)
+    {
+        const int is = activity_read();
+        if (pending >= 0 && is == pending)
+            pending = -1;
+        // one change per second: what a mod does must not become a flood of requests to Discord
+        else if (pending >= 0 && is >= 0 && now - written >= 1000 && activity_write(pending == 1))
+            expected = pending, pending = -1, written = now;
+        if (expected >= 0 && is == expected)
+            expected = -1;
+        if (is >= 0 && is != last)
+        {
+            log_line(std::string("activity: ") + (is ? "shared" : "hidden"));
+            host_activity(last = is);
+        }
+    }
+    if (pending >= 0 && now - since > 10000)
+        pending = -1, log_line("activity: Discord did not let us change the setting");
+    if (expected >= 0 && now - written > 10000)
+        expected = -1, log_line("activity: Discord did not keep the change");
+    SetTimer(w, 4, pending >= 0 || expected >= 0 ? 100 : 1000, nullptr);
+}
+
 LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     static int tries;
-    static bool translucent;
+    static bool translucent, soon;
+    if (m == kActivity || (m == WM_TIMER && wp == 4))
+    {
+        watch_activity(w, m == kActivity && wp < 2 ? (int)wp : -1);
+        return 0;
+    }
+    if (m == kRedrawSoon)
+    {
+        if (!soon)
+            soon = true, SetTimer(w, 2, 50, nullptr);
+        return 0;
+    }
     if (m == WM_TIMER && wp == 3) // the user may change Discord's theme at any time
     {
         if (const int now = theme_gradient(); now >= 0 && (now == 1) != g_gradient)
@@ -233,7 +310,13 @@ LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
     }
     if (m == kRedraw || (m == WM_TIMER && wp == 2))
     {
+        soon = false;
         std::string why;
+        if (!g_themes) // nothing to compute again: the next frame reads the new content
+        {
+            KillTimer(w, 2), InvalidateRect(g_discord, nullptr, FALSE);
+            return 0;
+        }
         if (g_state == kDone && theme_refresh(why, translucent))
             KillTimer(w, 2), InvalidateRect(g_discord, nullptr, FALSE);
         else
@@ -269,6 +352,28 @@ LRESULT CALLBACK messages(HWND w, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     }
     return DefWindowProcW(w, m, wp, lp);
+}
+
+// A button of our tabs, on Discord's thread: only pass it on.
+void clicked(const std::string &action, const std::string &argument)
+{
+    if (action == "mod-on" || action == "mod-off")
+        host_enable(argument, action == "mod-on");
+    else if (action == "mods-folder")
+    {
+        // opening a folder can take a while, and needs its own thread
+        if (HANDLE t = CreateThread(nullptr, 0, [](void *) -> DWORD {
+                if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+                {
+                    ShellExecuteW(nullptr, L"open", (g_dir / L"mods").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    CoUninitialize();
+                }
+                return 0;
+            }, nullptr, 0, nullptr))
+            CloseHandle(t);
+    }
+    else
+        manager_click(action, argument);
 }
 
 // Hot reload: Windows tells when the folder changes. It is also read every second, in case the folder was replaced.
@@ -314,13 +419,22 @@ DWORD WINAPI mods_thread(void *)
                 log_line("settings tab not available for this version of Discord");
             else if (!page_has_buttons())
                 log_line("no buttons in the settings tabs for this version of Discord");
+            else if (!page_has_mods())
+                log_line("no Mods tab for this version of Discord: they are in the BetterPhoenix tab");
+            page_on_click(clicked);
             std::error_code ec;
             std::filesystem::create_directories(g_dir / L"themes", ec);
             std::string why;
             g_themes = g_messages && theme_init(g_o, (uint64_t)g_exe, g_cave, why);
             if (!g_themes)
                 log_line("themes not available for this version of Discord" + (why.empty() ? "" : ": " + why));
-            else if (HANDLE t = CreateThread(nullptr, 0, themes_thread, nullptr, 0, nullptr))
+            else
+                account_init(g_o, (uint64_t)g_exe, g_cave); // needs what the themes save while Discord draws
+            if (!activity_known())
+                log_line("activity setting not available for this version of Discord");
+            if (!account_has_buttons())
+                log_line("no buttons next to the microphone for this version of Discord: they go to the server list");
+            if (HANDLE t = g_themes ? CreateThread(nullptr, 0, themes_thread, nullptr, 0, nullptr) : nullptr)
                 CloseHandle(t);
         }
         else
@@ -336,10 +450,24 @@ DWORD WINAPI mods_thread(void *)
     p.add_button = [](const std::string &l, uint16_t i) { return ui_add(l.data(), l.size(), i); };
     p.update_button = [](uint32_t b, const std::string &l, uint16_t i) { return ui_update(b, l.data(), l.size(), i); };
     p.remove_button = ui_remove;
+    if (account_has_buttons())
+    {
+        static const auto redraw = [] { PostMessageW(g_messages, kRedrawSoon, 0, 0); };
+        account_on_click(host_click);
+        p.add_account_button = [](const std::string &l, uint16_t i, bool d) { const uint32_t b = account_add(l, i, d); return redraw(), b; };
+        p.update_account_button = [](uint32_t b, const std::string &l, uint16_t i, bool d) { const bool ok = account_update(b, l, i, d); return redraw(), ok; };
+        p.remove_account_button = [](uint32_t b) { account_remove(b), redraw(); };
+    }
+    if (activity_known())
+    {
+        p.set_activity = [](bool shared) { PostMessageW(g_messages, kActivity, shared, 0); };
+        PostMessageW(g_messages, kActivity, 2, 0);
+    }
     p.rain = effects_rain;
     p.icons = g_o.icons;
     p.discord_version = discord_version();
-    p.mods_changed = [](const std::vector<ModInfo> &mods) { show(&mods, nullptr, nullptr); };
+    p.mods_changed = [](const std::vector<ModInfo> &mods) { show(&mods, nullptr, nullptr), PostMessageW(g_messages, kRedrawSoon, 0, 0); };
+    p.mods_switched = [](const std::string &problem) { show(nullptr, nullptr, nullptr, &problem), PostMessageW(g_messages, kRedrawSoon, 0, 0); };
     host_run(g_dir / L"mods", g_dir / L"data", std::move(p), [] { g_state = kReady; });
     return 0;
 }

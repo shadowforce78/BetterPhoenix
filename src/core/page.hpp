@@ -1,4 +1,4 @@
-// The "BetterPhoenix" and "Themes" tabs in Discord's user settings.
+// The "BetterPhoenix", "Mods" and "Themes" tabs in Discord's user settings.
 // page_init and page_set are called from the mod thread; the content is drawn on Discord's interface thread.
 #pragma once
 #include "../common/patch.hpp"
@@ -19,8 +19,9 @@ struct PageLine
 
 // false when this version of Discord has no known settings code: nothing is patched there
 bool page_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave);
-enum { kTabMain, kTabThemes, kTabCount };
+enum { kTabMain, kTabThemes, kTabMods, kTabCount }; // same numbers as Cave::tab
 bool page_has_themes(); // false: this version of Discord only has room for the main tab
+bool page_has_mods();   // same thing for the third one
 void page_set(int tab, const std::vector<PageLine> &lines);
 bool page_has_buttons(); // false: buttons are left out, the text must be enough
 void page_on_click(void (*sink)(const std::string &action, const std::string &argument)); // called on the interface thread: must be quick

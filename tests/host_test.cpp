@@ -11,7 +11,8 @@ namespace fs = std::filesystem;
 static std::mutex mx;
 static std::string logs;
 static std::map<uint32_t, std::string> btn;
-static int rains;
+static int rains, asked = -1;
+static std::string problem = "?";
 static std::vector<ModInfo> mods;
 static bool running(const std::string &id, bool want)
 {
@@ -76,7 +77,15 @@ int main()
                 "try{phoenix.ui=1}catch(e){console.log('GEL ok')} try{phoenix.ui.addServerButton({label:'x',icon:'Nope',onClick(){}})}catch(e){console.log('ICONE',e.message)}");
     mk("rejet", "Promise.reject(new Error('oups')); setTimeout(()=>{throw new Error('dans timer')},10)");
     mk("api2", "", R"({"api":2})");
+    fs::create_directories(m);
+    fs::copy("mods/game-activity-toggle", m / "game-activity-toggle", fs::copy_options::recursive);
+    mk("activite", "const a=phoenix.activity; console.log('AVANT',a.shared); try{a.setShared('x')}catch(e){console.log('REFUS4',e.name)}"
+                   "a.onChange(()=>{throw new Error('premier')}); const stop=a.onChange(s=>{console.log('APRES',s,a.shared); stop()});"
+                   "const b=phoenix.ui.addServerButton({label:'liste',onClick(){}}); b.danger=true; console.log('ROUGE',b.danger)");
     mk("_off", "console.log('JAMAIS')");
+    mk("_veille", "phoenix.ui.addServerButton({label:'reveil',onClick(){}}); phoenix.storage.set('n',phoenix.storage.get('n',0)+1); console.log('REVEIL',phoenix.mod.id,phoenix.storage.get('n'))",
+       R"({"name":"Veille","version":"2.0","author":"A","description":"D","api":1})");
+    fs::create_directories(m / "_notes"); // no mod.json: not a mod
     mk("Majuscule", "console.log('JAMAIS')");
     Platform p;
     uint32_t next = 0;
@@ -86,18 +95,23 @@ int main()
     p.remove_button = [](uint32_t b) { std::lock_guard g(mx); btn.erase(b); };
     p.rain = [](const fs::path &, int, int) { rains++; };
     p.mods_changed = [](const std::vector<ModInfo> &m) { std::lock_guard l(mx); mods = m; };
-    p.icons = {"PuzzlePiece", "Star"};
+    p.add_account_button = [&](const std::string &l, uint16_t i, bool d) { std::lock_guard g(mx); const uint32_t b = ++next | 0x80000000u; btn[b] = l + "/" + std::to_string(i) + (d ? "/rouge" : ""); return b; };
+    p.update_account_button = [](uint32_t b, const std::string &l, uint16_t i, bool d) { std::lock_guard g(mx); btn[b] = l + "/" + std::to_string(i) + (d ? "/rouge" : ""); return true; };
+    p.remove_account_button = [](uint32_t b) { std::lock_guard g(mx); btn.erase(b); };
+    p.set_activity = [](bool s) { std::lock_guard g(mx); asked = s; };
+    p.mods_switched = [](const std::string &s) { std::lock_guard l(mx); problem = s; };
+    p.icons = {"PuzzlePiece", "Star", "GameController"};
     p.discord_version = "2.0.1";
     std::thread t([&] { host_run(m, d / "data", p, [] { std::lock_guard l(mx); logs += "PRET\n"; }); });
     CHECK(has("PRET"));
-    CHECK(has("[ok] info : await ok ok 2") && has("timeout ok") && has("interval ok") && has("[ok] charge : T 1.0"));
+    CHECK(has("[ok] info : await ok ok 3") && has("timeout ok") && has("interval ok") && has("[ok] charge : T 1.0"));
     CHECK(has("[boucle] erreur : bloque") && !find("mort"));
     CHECK(has("[memoire] erreur : InternalError: out of memory") && has("[recursion] erreur : RangeError") && has("[syntaxe] erreur : SyntaxError"));
     { std::lock_guard l(mx); for (auto x : {"[syntaxe] charge", "[memoire] charge", "[recursion] charge", "[boucle] charge", "[api2] charge"}) if (logs.find(x) != std::string::npos) { std::cout << x << std::endl; _Exit(1); } }
     CHECK(has("REFUS1") && has("REFUS2") && has("REFUS3") && has("GLOB undefined undefined undefined undefined") && has("GEL ok") && has("ICONE"));
     CHECK(has("[rejet] erreur : Error: oups") && has("dans timer") && has("\"api\": 1 attendu") && has("nom de dossier invalide"));
     CHECK(running("ok", true) && running("boucle", false) && running("api2", false));
-    { std::lock_guard l(mx); for (auto &x : mods) { CHECK_LOCKED(x.id != "_off"); if (x.id == "ok") CHECK_LOCKED(x.name == "T" && x.version == "1.0" && x.author.empty()); } }
+    { std::lock_guard l(mx); for (auto &x : mods) { CHECK_LOCKED(x.id != "_notes"); if (x.id == "_off") CHECK_LOCKED(!x.enabled && !x.running && x.name == "T"); if (x.id == "ok") CHECK_LOCKED(x.name == "T" && x.version == "1.0" && x.author.empty()); } }
     uint32_t b = find("Été X");
     CHECK(b);
     host_click(b);
@@ -110,6 +124,43 @@ int main()
     host_click(b);
     host_click(b2);
     CHECK(has("clic 2"));
+    // enable and disable, from the settings tab
+    auto state = [&](const std::string &id, bool enabled) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); for (auto &x : mods) if (x.id == id) return x.enabled == enabled && x.running == enabled && x.name == "Veille" && x.author == "A" && x.description == "D"; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    auto place = [&](const std::string &id) { std::lock_guard l(mx); for (size_t i = 0; i < mods.size(); i++) if (mods[i].id == id) return (int)i; return -1; };
+    auto said = [&](const std::string &s) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (problem.find(s) != std::string::npos && (!s.empty() || problem.empty())) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    CHECK(state("_veille", false) && !find("reveil"));
+    const int at = place("_veille");
+    host_enable("_veille", true);
+    CHECK(said("") && state("veille", true) && has("REVEIL veille 1") && find("reveil") && place("veille") == at && fs::exists(m / "veille/index.js") && !fs::exists(m / "_veille"));
+    host_enable("veille", false);
+    CHECK(state("_veille", false) && !find("reveil") && place("_veille") == at && fs::exists(m / "_veille/index.js") && !fs::exists(m / "veille"));
+    host_enable("_veille", true); // its data is kept
+    CHECK(has("REVEIL veille 2") && state("veille", true));
+    fs::create_directories(m / "_veille");
+    host_enable("veille", false);
+    CHECK(said("already called") && running("veille", true) && find("reveil"));
+    host_enable("nulle-part", false);
+    CHECK(said("not there any more"));
+    host_enable("../ok", false);
+    CHECK(running("ok", true) && fs::exists(m / "ok"));
+    // the real mod: nothing before Discord tells the setting, then the button follows it
+    const uint32_t toggle = find("Hide my game activity");
+    CHECK(toggle >> 31 && running("game-activity-toggle", true) && has("AVANT null") && has("REFUS4 TypeError") && has("ROUGE true"));
+    host_click(toggle);
+    CHECK(has("Discord has not told us") && asked == -1);
+    auto wait = [&](const std::string &label) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (btn[toggle] == label) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    auto wait_asked = [&](int v) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (asked == v) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    host_activity(0);
+    CHECK(wait("Show my game activity/2/rouge") && has("APRES false false") && has("Error: premier"));
+    host_click(toggle);
+    CHECK(wait_asked(1));
+    host_activity(1);
+    CHECK(wait("Hide my game activity/2"));
+    host_click(toggle);
+    CHECK(wait_asked(0));
+    { std::lock_guard l(mx); CHECK_LOCKED(logs.find("APRES true") == std::string::npos); } // stopped after the first one
+    fs::remove_all(m / "game-activity-toggle");
+    CHECK(has("[game-activity-toggle] retire") && !find("Hide my game activity"));
     fs::remove_all(m / "ok");
     CHECK(has("[ok] retire") && !find("n=2"));
     for (int i = 0; i < 30; i++) { { std::lock_guard l(mx); if (std::none_of(mods.begin(), mods.end(), [](auto &x) { return x.id == "ok"; })) break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); CHECK(i < 29); }

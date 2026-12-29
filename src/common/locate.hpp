@@ -45,6 +45,11 @@ namespace bp
         uint32_t page_flex = 0, page_col = 0, page_gap = 0;               // div styles
         // Second tab, "Themes": a page only Discord's developers see. Optional: page_alt is 0 without it.
         uint32_t page_alt = 0, page_alt_label = 0, page_alt_case = 0; // number, label code, content code
+        // Third tab, "Mods": "Developer Options", only for Discord's staff. Optional too: page_mods is 0 without it.
+        uint32_t page_mods = 0, page_mods_label = 0, page_mods_case = 0;
+        uint32_t page_mods_load = 0, page_load = 0; // what it does when it opens (an event); what page 0 does (nothing)
+        uint32_t page_mods_section = 0;             // section it leaves
+        uint32_t page_menu_lea = 0;                 // the cog's menu has its own copy of the section table
         uint32_t page_case = 0, page_visible = 0;                     // content code of page 0, visible(page, flags)
         // Buttons in our tabs. Optional: btn_new is 0 without them.
         uint32_t btn_new = 0, btn_any = 0;  // Button::new(id, label), button -> element
@@ -61,6 +66,15 @@ namespace bp
         // Translucent windows. Optional too: glass_set is 0 without it.
         uint32_t glass_set = 0;                   // set_background_appearance(&window, kind): 0 opaque, 1 transparent
         uint32_t glass_kind = 0, glass_hwnd = 0;  // position of both in the state of a window
+        // "Share my activity" setting of the account. Optional too: act_set is 0 without it.
+        uint32_t act_session = 0;                               // (view id, view id, app) -> signed in account, or null
+        uint32_t act_client = 0, act_id = 0, act_second = 0;    // in an account: its client, its number ; (client) -> second number
+        uint32_t act_lock = 0, act_unlock = 0, act_state = 0;   // (guard, client, location), (guard), settings in the locked state
+        uint32_t act_read = 0, act_key = 0;                     // (settings, key) -> bool
+        uint32_t act_set = 0;                                   // (name, length, value, number, second number, app)
+        // Buttons next to the microphone one. Optional too: row_append is 0 without them.
+        uint32_t row_append = 0, row_child = 0;                 // call that adds the microphone to the row: (row, node) -> row
+        uint32_t node_new = 0, node_component = 0, node_push = 0; // (), (out, key, length, Rc<dyn Fn>, table, node), (node, component)
         std::vector<std::string> icons;
     };
 
@@ -98,6 +112,16 @@ namespace bp
                 o = p;
             else
                 std::swap(err_, glass_err_);
+            p = o;
+            if (activity(p))
+                o = p;
+            else
+                std::swap(err_, activity_err_);
+            p = o;
+            if (account(p))
+                o = p;
+            else
+                std::swap(err_, account_err_);
             return true;
         }
         const std::string &error() const { return err_; }
@@ -108,6 +132,9 @@ namespace bp
         const std::string &theme_error() const { return theme_err_; }
         // same thing for the picture behind Discord
         const std::string &glass_error() const { return glass_err_; }
+        // same thing for the activity setting, and for the buttons next to the microphone one
+        const std::string &activity_error() const { return activity_err_; }
+        const std::string &account_error() const { return account_err_; }
 
     private:
         struct Section
@@ -119,7 +146,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_, button_err_;
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -595,7 +622,50 @@ namespace bp
                     get<uint32_t>(at) == 0xe8f98948 && get<int32_t>(load + 4 * p) == get<int32_t>(load))
                     o.page_alt = p, o.page_alt_label = label, o.page_alt_case = at;
             }
+            if (o.page_alt && load && load != ~0u)
+                mods_page(o, lt, cases, load);
             return true;
+        }
+        // Third tab. Unlike the two others, opening this page sends an event: it is replaced by what page 0 does.
+        void mods_page(Offsets &o, uint32_t labels, uint32_t cases, uint32_t loads)
+        {
+            // same six sections, same pages: only then can our copy replace this one
+            std::vector<uint32_t> menu;
+            for (uint32_t x : scan("4C 8D 2D ?? ?? ?? ?? 48 8D 5D ?? 4C 8D 75 ?? 31 FF 49 81 FC"))
+            {
+                const uint32_t t = rel(x, 3, 7);
+                bool same = get<uint32_t>(x + 20) == o.page_section_count * 0x40;
+                for (uint32_t i = 0; i < o.page_section_count && same; i++)
+                {
+                    const uint32_t a = t + i * 0x40, b = o.page_sections + i * 0x40;
+                    for (uint32_t k : {8u, 0x30u})
+                        same = same && str(get<uint64_t>(a + k), get<uint64_t>(a + k + 8)) == str(get<uint64_t>(b + k), get<uint64_t>(b + k + 8));
+                    same = same && get<uint8_t>(a) == get<uint8_t>(b) && get<uint64_t>(a + 0x28) == get<uint64_t>(b + 0x28);
+                }
+                if (same)
+                    menu.push_back(x);
+            }
+            const uint32_t nothing = loads + get<int32_t>(loads);
+            if (menu.size() != 1 || scan("48 83 BD ?? ?? 00 00 FF 74", nothing, nothing + 9).size() != 1)
+                return;
+            for (uint32_t i = 0; i + 1 < o.page_section_count; i++)
+            {
+                const uint32_t s = o.page_sections + i * 0x40;
+                if (str(get<uint64_t>(s + 8), get<uint64_t>(s + 16)) != "USER_SETTINGS_STAFF_ONLY_SECTION")
+                    continue;
+                const auto pages = str(get<uint64_t>(s + 0x30), get<uint64_t>(s + 0x38));
+                for (char c : pages)
+                {
+                    const uint32_t p = (uint8_t)c, label = labels + get<int32_t>(labels + 4 * p), at = cases + get<int32_t>(cases + 4 * p),
+                                   open = loads + get<int32_t>(loads + 4 * p);
+                    if (pages.size() > 1 && str(base_ + rel(label, 3, 7), 17) == "Developer Options" &&
+                        scan("48 8D 15 ?? ?? ?? ?? 41 B8 11 00 00 00 E9", label, label + 14).size() == 1 && rel(label + 13, 1, 5) == o.page_label_tail &&
+                        str(base_ + rel(open, 3, 7), 23) == "developer_options_panel" &&
+                        scan("48 8D 15 ?? ?? ?? ?? 41 B8 17 00 00 00 E9", open, open + 14).size() == 1 && get<uint32_t>(at) == 0xe8f98948)
+                        o.page_mods = p, o.page_mods_label = label, o.page_mods_case = at, o.page_mods_load = open, o.page_load = nothing,
+                        o.page_mods_section = i, o.page_menu_lea = menu[0];
+                }
+            }
         }
         // Discord's own button component. We build one and set three of its fields: the constants are in page.cpp, and the
         // constructor must still write exactly there.
@@ -801,6 +871,200 @@ namespace bp
                 return fail("server list: unexpected arguments");
             return true;
         }
+        // call of a function we know, at this address
+        uint32_t called(uint32_t rva) const { return get<uint8_t>(rva) == 0xe8 ? rel(rva, 1, 5) : 0; }
+        bool named(uint32_t lea, std::string_view name) const { return str(base_ + rel(lea, 3, 7), name.size()) == name; }
+        // Reads and writes "Share my activity". We go through what Discord's own settings pages use, so that nothing is sent
+        // by us: Discord saves the setting itself, as if its switch had been clicked.
+        bool activity(Offsets &o)
+        {
+            if (!o.theme_rail)
+                return fail("activity: needs the server list");
+            // write: two settings pages set another setting by its name. Same function, and same way to name the account.
+            const auto a = scan("48 8D 0D ?? ?? ?? ?? 4C 8D 85 ?? ?? ?? ?? BA 1F 00 00 00 49 89 C1 E8");
+            const auto b = scan("48 8D 0D ?? ?? ?? ?? 4C 8D 45 ?? BA 1F 00 00 00 49 89 C1 E8");
+            uint32_t w1 = 0, w2 = 0, g1 = 0, g2 = 0, site = 0;
+            auto pair = [&](uint32_t x) -> uint32_t
+            {
+                const auto c = scan("E8 ?? ?? ?? ?? 90 48 8B ?? C6 85", x - 0x30, x), d = scan("E8 ?? ?? ?? ?? 90 48 8B ?? C6 45", x - 0x30, x);
+                return c.size() + d.size() == 1 ? rel(c.empty() ? d[0] : c[0], 1, 5) : 0;
+            };
+            for (uint32_t x : a)
+                if (named(x, "privacy.activity_restricted_all"))
+                    w1 = rel(x + 22, 1, 5), g1 = pair(x), site = x;
+            for (uint32_t x : b)
+                if (named(x, "appearance.timestamp_hour_cycle"))
+                    w2 = rel(x + 19, 1, 5), g2 = pair(x);
+            if (!w1 || w1 != w2 || !g1 || g1 != g2)
+                return fail("activity: settings are not written as expected");
+            // the value is 0x48 bytes; the last two arguments are on the stack
+            if (scan("4D 89 CB 48 8B 84 24 B0 00 00 00 4C 8B 94 24 B8 00 00 00", w1, w1 + 0x30).size() != 1 ||
+                scan("B9 09 00 00 00 4C 89 CF 4C 89 C6 F3 48 A5", w1, w1 + 0x40).size() != 1)
+                return fail("activity: unexpected arguments");
+            const auto id = scan("56 48 83 EC 20 48 8B 71 ?? 48 83 C1 ?? E8 ?? ?? ?? ?? 48 89 C2 48 89 F0", g1, g1 + 24);
+            if (id.size() != 1)
+                return fail("activity: account number: " + count(id));
+            const uint32_t client = get<uint8_t>(g1 + 12), second = rel(g1 + 13, 1, 5);
+
+            // read: the switch of the privacy page
+            std::vector<uint32_t> r;
+            for (uint32_t x : scan("C6 44 24 38 ?? 48 C7 44 24 20 08 00 00 00 48 8D 15 ?? ?? ?? ?? 4C 8D 0D ?? ?? ?? ?? 41 B8 18 00 00 00 48 89 D9 E8"))
+                if (named(x + 14, "activity_privacy_setting") && named(x + 21, "ap-share"))
+                    r.push_back(x);
+            if (r.size() != 1)
+                return fail("activity: switch: " + count(r));
+            const uint32_t key = get<uint8_t>(r[0] + 4), page = rel(r[0] + 37, 1, 5);
+            const auto rd = scan("48 89 C2 E8 ?? ?? ?? ?? 90 44 8A BD ?? ?? 00 00 B9 ?? ?? ?? ?? 48 03 4D ?? 44 89 FA E8 ?? ?? ?? ?? 90 41 88 C4 "
+                                 "C6 45 ?? 01 4C 8D 6D ?? 4C 89 E9 E8", page, page + 0x100);
+            if (rd.size() != 1)
+                return fail("activity: reader: " + count(rd));
+            o.act_lock = rel(rd[0] + 3, 1, 5), o.act_state = get<uint32_t>(rd[0] + 17);
+            const uint32_t read = rel(rd[0] + 28, 1, 5);
+            o.act_unlock = rel(rd[0] + 48, 1, 5);
+            if (scan("48 8B 02 48 8B 90 ?? ?? 00 00 48 83 C2 10 E9", o.act_lock, o.act_lock + 15).size() != 1 ||
+                scan("48 C7 C0 F0 FF FF FF F0 48 0F C1 01", o.act_unlock, o.act_unlock + 0x30).size() != 1)
+                return fail("activity: unexpected lock");
+            const auto jump = scan("0F B6 D2 4C 8D 0D ?? ?? ?? ?? 49 63 14 91 4C 01 CA FF E2", read, read + 0x30);
+            if (jump.size() != 1)
+                return fail("activity: keys: " + count(jump));
+            const uint32_t table = rel(jump[0] + 3, 3, 7), at = table + get<int32_t>(table + 4 * key);
+            const auto field = scan("83 B9 ?? ?? 00 00 02 0F 94 C2 80 B9 ?? ?? 00 00 00", at, at + 17);
+            if (field.size() != 1)
+                return fail("activity: key " + std::to_string(key) + " is unknown");
+
+            // both ends must meet: the name "status.show_current_game" leads to code that writes the byte read above
+            int proofs = 0;
+            for (uint32_t x : scan("66 0F 74 0D ?? ?? ?? ?? 66 0F 74 05 ?? ?? ?? ?? 66 0F DB C1 66 0F D7 C0 3D FF FF 00 00 0F 85 ?? ?? ?? ?? "
+                                   "48 B8 01 00 00 00 00 00 00 80 48 8B 8D ?? ?? ?? ?? 48 39 01 0F 85 ?? ?? ?? ?? 44 0F B6 41 08 "
+                                   "48 8D 8D ?? ?? ?? ?? 48 89 FA E8"))
+            {
+                if (str(base_ + rel(x, 4, 8), 9) != std::string_view("ent_game", 9) || str(base_ + rel(x + 8, 4, 8), 16) != "status.show_curr")
+                    continue;
+                const uint32_t f = rel(x + 76, 1, 5);
+                for (uint32_t y = f; y < f + 0x40; y++)
+                    if (get<uint8_t>(y + 1) == 0x8d && (get<uint8_t>(y + 2) & 0xc7) == 5)
+                    {
+                        const uint32_t t = rel(y, 3, 7);
+                        for (uint32_t z : scan("88 9E ?? ?? 00 00", t, t + 0x60))
+                            proofs += get<uint32_t>(z + 2) == get<uint32_t>(field[0] + 12) &&
+                                      scan("83 B9 ?? ?? 00 00 02 75", t, z).size() == 1;
+                    }
+            }
+            if (proofs != 1)
+                return fail("activity: the name and the switch do not lead to the same setting: " + std::to_string(proofs));
+            // a boolean is written the same way by the page used above
+            const uint32_t f = function(site);
+            bool tag = false;
+            for (uint32_t x = f; x < site && !tag; x++)
+                tag = get<uint64_t>(x) == 0x8000000000000001ull;
+            if (!tag)
+                return fail("activity: unknown kind of value");
+
+            // account: the server list asks for its own, from the numbers of the view that is being drawn
+            for (uint32_t x = o.theme_rail; x < o.theme_rail + 0x200; x++)
+            {
+                const uint32_t t = called(x);
+                if (t && scan("8B 79 08 8B 59 0C 48 8B 31 89 F9 89 DA 49 89 F0 E8 ?? ?? ?? ?? 48 85 C0 75 ?? 48 8D 05", t, t + 0x30).size() == 1 &&
+                    named(t + 0x21, "discord_desktop_guild_rail::rail::"))
+                {
+                    const uint32_t s = rel(t + 0x17, 1, 5);
+                    if (o.act_session && o.act_session != s)
+                        return fail("activity: two ways to find the account");
+                    o.act_session = s;
+                }
+            }
+            // it gives an account, or null when nobody is signed in
+            if (!o.act_session || scan("48 85 C0 0F 84 ?? ?? ?? ?? 48 89 C6 48 83 B8", o.act_session, o.act_session + 0x50).size() != 1)
+                return fail("activity: account not found");
+            o.act_client = client, o.act_id = get<uint8_t>(g1 + 8), o.act_second = second;
+            o.act_read = read, o.act_key = key, o.act_set = w1;
+            return true;
+        }
+        // The row at the bottom left: name, microphone, headphones, settings. It is not made of gpui elements but accepts them,
+        // wrapped in a "component". Our button is Discord's own, with an icon only, like its closing crosses.
+        bool account(Offsets &o)
+        {
+            if (!o.btn_new)
+                return fail("account buttons: need the button component");
+            // functions that use these three names
+            constexpr std::string_view kNames[] = {"account-input-pair", "user-panel-mute", "row-ring"};
+            std::vector<uint32_t> uses[3];
+            const Section *t = section(".text"), *r = section(".rdata");
+            const uint8_t *p = f_ + t->raw;
+            for (uint32_t i = 2; i + 4 <= t->rsize; i++)
+            {
+                if (p[i - 2] != 0x8d || (p[i - 1] & 0xc7) != 5)
+                    continue;
+                int32_t v;
+                memcpy(&v, p + i, 4);
+                const uint32_t to = t->rva + i + 4 + (uint32_t)v - r->rva;
+                if (to >= r->rsize || r->rsize - to < 32 || (f_[r->raw + to] != 'a' && f_[r->raw + to] != 'u' && f_[r->raw + to] != 'r'))
+                    continue;
+                for (int k = 0; k < 3; k++)
+                    if (!memcmp(f_ + r->raw + to, kNames[k].data(), kNames[k].size()))
+                        if (const uint32_t f = function(t->rva + i); f && std::find(uses[k].begin(), uses[k].end(), f) == uses[k].end())
+                            uses[k].push_back(f);
+            }
+            std::vector<uint32_t> both;
+            for (uint32_t f : uses[0])
+                if (std::find(uses[1].begin(), uses[1].end(), f) != uses[1].end())
+                    both.push_back(f);
+            if (both.size() != 1 || uses[2].size() != 1)
+                return fail("account buttons: " + count(both) + ", " + count(uses[2]));
+            // called twice by the row: microphone, then headphones; each result is added to the row right after
+            std::vector<uint32_t> calls;
+            for (uint32_t x = both[0] - 0x100000; x < both[0] + 0x100000; x++)
+                if (called(x) == both[0])
+                    calls.push_back(x);
+            if (calls.size() != 2 || function(calls[0]) != function(calls[1]) || get<uint16_t>(calls[0] - 8) != 0xc931 ||
+                get<uint16_t>(calls[1] - 8) != 0x01b1)
+                return fail("account buttons: row: " + count(calls));
+            uint32_t add[2];
+            for (int i = 0; i < 2; i++)
+            {
+                const auto m = scan("90 C6 85 ?? ?? ?? ?? 00 48 89 F9 48 89 C2 E8", calls[i] + 5, calls[i] + 20);
+                if (m.size() != 1)
+                    return fail("account buttons: addition to the row: " + count(m));
+                add[i] = m[0] + 14;
+            }
+            o.row_child = rel(add[0], 1, 5);
+            if (o.row_child != rel(add[1], 1, 5))
+                return fail("account buttons: two ways to add to the row");
+
+            // a gpui element inside a row: Discord does it for the outline of a message
+            const auto m = scan("01 E8 ?? ?? ?? ?? 90 C6 85 ?? ?? ?? ?? 00 48 89 44 24 20 48 8D 15 ?? ?? ?? ?? 48 8D 4D ?? 41 B8 08 00 00 00 4C 8D 8D ?? ?? ?? ?? "
+                                "E8 ?? ?? ?? ?? 90 C6 85 ?? ?? ?? ?? 00 48 8D 55 ?? 48 89 D9 E8", uses[2][0], uses[2][0] + 0x180);
+            if (m.size() != 1 || !named(m[0] + 19, kNames[2]))
+                return fail("account buttons: component: " + count(m));
+            o.node_new = rel(m[0] + 1, 1, 5), o.node_push = rel(m[0] + 63, 1, 5);
+            const uint32_t wrap = rel(m[0] + 43, 1, 5);
+            const auto c = scan("4C 89 74 24 28 48 8D 05 ?? ?? ?? ?? 48 89 44 24 20 48 89 F1 48 89 DA 49 89 F8 E8", wrap, wrap + 0xb0);
+            if (c.size() != 1)
+                return fail("account buttons: constructor: " + count(c));
+            o.node_component = rel(c[0] + 26, 1, 5);
+            // table of a closure: drop, size, align, then three ways to call it
+            const uint32_t vt = rel(c[0] + 5, 3, 7);
+            if (get<uint64_t>(vt + 8) != 0x20 || get<uint64_t>(vt + 16) != 8 || !at(get<uint64_t>(vt + 24) - base_) ||
+                get<uint64_t>(vt + 32) != get<uint64_t>(vt + 40) ||
+                scan("48 89 CE 48 8B BD ?? ?? 00 00 48 8B 9D ?? ?? 00 00 4C 89 8D", o.node_component, o.node_component + 0x50).size() != 1)
+                return fail("account buttons: unexpected constructor");
+            // size of a component, kept by account.cpp
+            if (scan("41 B8 68 01 00 00 48 89 F1 E8", o.node_push, o.node_push + 0x40).size() != 1)
+                return fail("account buttons: unexpected component");
+
+            // icon of a button, "icon only" and look 8: Discord's closing crosses
+            if (scan("66 C7 80 3A 03 00 00 FF FF C6 80 3C 03 00 00 00", o.btn_new, o.btn_new + 0x80).size() != 1)
+                return fail("account buttons: unexpected icon");
+            const auto cross = std::find(o.icons.begin(), o.icons.end(), "XLarge");
+            int seen = 0;
+            for (uint32_t x : scan("3A 03 00 00 ?? ?? C6 ?? 3C 03 00 00 01"))
+                seen += get<uint16_t>(x + 4) == (uint16_t)(cross - o.icons.begin()) &&
+                        !scan("57 03 00 00 08", x, x + 0x500).empty();
+            if (cross == o.icons.end() || seen < 2)
+                return fail("account buttons: icon only: " + std::to_string(seen));
+            o.row_append = add[0];
+            return true;
+        }
         // file of a core::panic::Location
         std::string_view location(uint32_t rva) const { return str(get<uint64_t>(rva), get<uint64_t>(rva + 8)); }
     };
@@ -816,11 +1080,14 @@ namespace bp
                         X(page_visible) X(theme_lea1) X(theme_lea2) X(theme_lea3)    \
                         X(theme_table) X(theme_size) X(theme_once) X(theme_names) X(theme_colors) X(theme_json) X(theme_json_size)   \
                             X(theme_skip) X(theme_current) X(theme_set) X(theme_refresh) X(theme_id_off) X(theme_mix_off)            \
-                                X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd) X(btn_new) X(btn_any) X(div_new) X(div_push)
+                                X(theme_call) X(theme_rail) X(glass_set) X(glass_kind) X(glass_hwnd) X(btn_new) X(btn_any) X(div_new) X(div_push) \
+                                    X(act_session) X(act_client) X(act_id) X(act_second) X(act_lock) X(act_unlock) X(act_state) X(act_read) X(act_key) X(act_set) \
+                                    X(page_mods) X(page_mods_label) X(page_mods_case) X(page_mods_load) X(page_load) X(page_mods_section) X(page_menu_lea) \
+                                    X(row_append) X(row_child) X(node_new) X(node_component) X(node_push)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 6\n";
+        std::string s = "betterphoenix 8\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -833,7 +1100,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 6\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 8\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

@@ -1,23 +1,19 @@
 // How the settings tab exists:
 //  1. Discord's settings have a page nothing uses: number 0, "Profiles". It is in no section and its content is an
 //     empty div. Our copy of the section table lists it at the end of the last section ("Other").
-//     The Themes tab does the same with page "Phoenix Dev", which only Discord's developers see.
+//     The Themes tab does the same with page "Phoenix Dev", and the Mods tab with "Developer Options": only Discord's
+//     own developers and staff see them.
 //  2. When Discord draws that page, hook_page fills the empty div with Discord's own text components.
 //
 // As in ui.cpp, what Discord may point to (strings, tables) is never modified nor freed once published.
 #include "page.hpp"
+#include "element.hpp"
 #include <atomic>
 
 namespace
 {
-constexpr size_t kMaxLines = 200, kMaxText = 300;
+constexpr size_t kMaxLines = 400;
 
-struct SharedString // smol_str: tag 0x18 means &'static str, so Discord copies it freely and never frees it
-{
-    uint8_t tag;
-    const char *text;
-    size_t len;
-};
 struct Action
 {
     std::string name, argument;
@@ -53,42 +49,6 @@ uint64_t g_base;
 bp::Cave *g_cave;
 std::atomic<const Content *> g_content[kTabCount];
 void (*g_sink)(const std::string &, const std::string &);
-
-// Sizes are read from the machine code and checked by the locator. All of these take ownership of their input
-// (a Rust move): each value is used exactly once.
-struct alignas(16) Div
-{
-    uint8_t bytes[0x88];
-};
-struct alignas(16) Text
-{
-    uint8_t bytes[0x328];
-};
-struct alignas(16) Element // AnyElement
-{
-    uint8_t bytes[0x20];
-};
-struct alignas(16) RawButton
-{
-    static constexpr size_t kClick = 0x2e8, kClickTable = 0x2f0, kSize = 0x350, kLook = 0x357;
-    uint8_t bytes[0x360];
-};
-struct ElementId
-{
-    uint64_t kind; // 2: a name
-    SharedString name;
-    uint64_t unused;
-};
-static_assert(sizeof(ElementId) == 0x28 && sizeof(SharedString) == 0x18);
-using NewDivFn = void *(*)(Div *out, const void *location);
-using NewButtonFn = void *(*)(RawButton *out, const ElementId *id, const SharedString *label);
-using ButtonAnyFn = void *(*)(Element *out, RawButton *in);
-using PushFn = void (*)(Div *parent, Element *child);
-using StyleFn = void *(*)(Div *out, Div *in);
-using GapFn = void *(*)(Div *out, Div *in, float pixels);
-using TextFn = void *(*)(Text *out, uint16_t style, SharedString *text, const void *location);
-using ChildFn = void *(*)(Div *out, Div *in, Text *child);
-using AnyFn = void *(*)(void *out, Div *in);
 
 template <class F> F fn(uint32_t rva) { return (F)(g_base + rva); }
 
@@ -143,7 +103,7 @@ void add_row(Div &parent, const Line &l)
 
 void *hook_page(void *out, Div *empty)
 {
-    const Content *c = g_content[g_cave->tab ? kTabThemes : kTabMain].load(std::memory_order_acquire);
+    const Content *c = g_content[g_cave->tab < kTabCount ? g_cave->tab : 0].load(std::memory_order_acquire);
     g_cave->tab = 0;
     if (!c)
         return fn<AnyFn>(g_o.page_any)(out, empty);
@@ -181,32 +141,9 @@ void *hook_page(void *out, Div *empty)
     return fn<AnyFn>(g_o.page_any)(out, &page);
 }
 
-// A Rust str must be valid UTF-8, and names come from mods: drop anything else, control characters included.
-std::string clean(const std::string &s)
-{
-    std::string r;
-    for (size_t i = 0; i < s.size() && r.size() < kMaxText;)
-    {
-        const uint8_t b = (uint8_t)s[i];
-        const size_t n = b < 0x80 ? 1 : b >= 0xc2 && b < 0xe0 ? 2 : b >= 0xe0 && b < 0xf0 ? 3 : b >= 0xf0 && b < 0xf5 ? 4 : 0;
-        bool ok = n && n <= s.size() - i;
-        uint32_t c = n > 1 ? b & (0x7f >> n) : b;
-        for (size_t k = 1; ok && k < n; k++)
-        {
-            ok = ((uint8_t)s[i + k] & 0xc0) == 0x80;
-            c = c << 6 | ((uint8_t)s[i + k] & 0x3f);
-        }
-        ok = ok && c >= 0x20 && c != 0x7f && !(n == 3 && c < 0x800) && !(n == 4 && (c < 0x10000 || c > 0x10ffff)) &&
-             !(c >= 0xd800 && c < 0xe000);
-        if (ok)
-            r.append(s, i, n);
-        i += ok ? n : 1;
-    }
-    return r;
-}
 SharedString leak(const std::string &text)
 {
-    const std::string s = clean(text);
+    const std::string s = clean_text(text);
     char *p = (char *)malloc(s.size() + 1);
     if (!p)
         return {0x18, "", 0};
@@ -229,6 +166,16 @@ bool page_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
         if (const uint8_t p = ((const uint8_t *)last[6])[i]; !o.page_alt || p != o.page_alt)
             cave->pages[n++] = p;
     cave->pages[n++] = 0;
+    if (o.page_mods && n + 2 <= bp::kMaxPages && o.page_mods_section < o.page_section_count - 1)
+    {
+        cave->pages[n++] = (uint8_t)o.page_mods; // and it leaves its section, or it would be listed twice
+        uint64_t *from = cave->sections + o.page_mods_section * 8;
+        size_t kept = 0;
+        for (size_t i = 0; i < from[7]; i++)
+            if (const uint8_t p = ((const uint8_t *)from[6])[i]; p != o.page_mods)
+                cave->staff[kept++] = p;
+        from[6] = (uint64_t)cave->staff, from[7] = kept;
+    }
     if (o.page_alt)
         cave->pages[n++] = (uint8_t)o.page_alt;
     last[6] = (uint64_t)cave->pages, last[7] = n;
@@ -238,8 +185,11 @@ bool page_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
             cave->icons[0] = (uint16_t)i;
         else if (o.icons[i] == "PaintPalette" && o.page_alt)
             cave->icons[o.page_alt] = (uint16_t)i;
+        else if (o.icons[i] == "Wrench" && o.page_mods)
+            cave->icons[o.page_mods] = (uint16_t)i;
     memcpy(cave->name, bp::kPageName, sizeof bp::kPageName);
     memcpy(cave->alt_name, bp::kAltName, sizeof bp::kAltName);
+    memcpy(cave->mods_name, bp::kModsName, sizeof bp::kModsName);
     g_o = o, g_base = base, g_cave = cave;
     return true;
 }
@@ -247,6 +197,7 @@ bool page_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave)
 bool page_has_buttons() { return g_base && g_o.btn_new; }
 void page_on_click(void (*sink)(const std::string &, const std::string &)) { g_sink = sink; }
 bool page_has_themes() { return g_base && g_o.page_alt; }
+bool page_has_mods() { return g_base && g_o.page_mods; }
 void page_set(int tab, const std::vector<PageLine> &lines)
 {
     const size_t n = std::min(lines.size(), kMaxLines);

@@ -115,8 +115,10 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "page_icons page_count page_label page_label_tail page_filter page_call page_loc page_any page_text page_child page_flex page_col page_gap "
          "page_alt page_alt_label page_alt_case page_case page_visible "
          "theme_lea1 theme_lea2 theme_lea3 theme_table theme_size theme_once theme_names theme_colors theme_json theme_json_size theme_skip theme_current "
-         "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push".split()]
-v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(1024)
+         "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push "
+         "act_session act_client act_id act_second act_lock act_unlock act_state act_read act_key act_set "
+         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push".split()]
+v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(4096)
 # Discord fills its theme table at startup from the embedded JSON; done here in Python
 if O["theme_table"]:
     themes = json.loads(mu.mem_read(B + O["theme_json"], O["theme_json_size"]))["themes"]
@@ -125,8 +127,8 @@ if O["theme_table"]:
         a = B + O["theme_table"] + t * O["theme_size"]; mu.mem_write(a, bytes([0xa0 + t]) * 0x60)
         mu.mem_write(a + 0x60, struct.pack("<%dI" % O["theme_colors"], *[int(c[1:], 16) for c in x["colors"].values()])); mu.mem_write(a + O["theme_size"] - 4, bytes([t]))
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
-puzzle = alloc(8); mu.mem_write(puzzle, struct.pack("<II", icons.index("PuzzlePiece"), icons.index("PaintPalette")))
-count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 5 * bool(O["theme_table"]), string(call(E["t_why"]), 80)
+puzzle = alloc(16); mu.mem_write(puzzle, struct.pack("<III", *map(icons.index, ("PuzzlePiece", "PaintPalette", "Wrench"))))
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]), string(call(E["t_why"]), 80)
 for i in range(count):
     b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
@@ -161,12 +163,12 @@ def themes_test():
     # drawing of the server list: app is saved, every argument reaches Discord's function
     gradient = lambda: call(E["t_gradient"]) & 0xffffffff
     got = []; assert call(E["t_refresh"]) & 255 == 0 and gradient() == 0xffffffff  # not drawn yet
-    w(ctx, app); w(app - 8, 2**64 - 1)
+    w(ctx, app); w(ctx + 8, 0x55 << 32 | 0x44); w(app - 8, 2**64 - 1)
     handlers[B + O["theme_rail"]] = lambda: got.append([R(r) for r in ARG]) or 7
     sp = STACK + 0x180000; mu.reg_write(UC_X86_REG_RSP, sp)
     for r, v in zip(ARG, (11, 12, ctx, 14)): mu.reg_write(r, v)
     mu.emu_start(B + O["theme_call"], B + O["theme_call"] + 5, count=100); assert got == [[11, 12, ctx, 14]] and R(UC_X86_REG_RAX) == 7 and R(UC_X86_REG_RSP) == sp
-    assert q(call(E["t_app"])) == app
+    assert q(call(E["t_app"])) == app and q(call(E["t_view"])) == 0x55 << 32 | 0x44
     # refresh: refused while Discord uses app, then the shared theme and every window
     calls, now = [], alloc(0x100); mu.mem_write(now + O["theme_id_off"], b"\3"); mu.mem_write(now + O["theme_mix_off"], b"\2")
     handlers[B + O["theme_current"]] = lambda: now if R(ARG[0]) == app else 0
@@ -190,15 +192,19 @@ def step(rva, n, **regs):
 last = (O["page_section_count"] - 1) * 0x40
 def pages(table, i): return list(mu.mem_read(q(table + i * 0x40 + 0x30), q(table + i * 0x40 + 0x38)))
 native_table = B + O["page_sections"]
-alt = O["page_alt"]; tabs = [p for p in pages(native_table, last // 0x40) if not alt or p != alt] + [0] + [alt] * bool(alt)
+alt, third = O["page_alt"], O["page_mods"]; tabs = [p for p in pages(native_table, last // 0x40) if not alt or p != alt] + [0] + [third] * bool(third) + [alt] * bool(alt)
 step(O["page_sec_lea1"], 3, rsi=last); assert R(UC_X86_REG_RAX) != q(native_table + last + 0x30) and list(mu.mem_read(R(UC_X86_REG_RAX), R(UC_X86_REG_RCX))) == tabs
 step(O["page_sec_lea2"], 1); t1 = R(UC_X86_REG_RAX); step(O["page_sec_lea3"], 1); assert t1 == R(UC_X86_REG_R12) and t1 != native_table
 for i in range(O["page_section_count"]):
     assert mu.mem_read(t1 + i * 0x40, 0x30) == mu.mem_read(native_table + i * 0x40, 0x30)
-    assert pages(t1, i) == (tabs if i * 0x40 == last else pages(native_table, i))
+    assert pages(t1, i) == (tabs if i * 0x40 == last else [p for p in pages(native_table, i) if not third or p != third])
+if third:  # the cog's menu reads the same sections; opening the tab does what opening page 0 does
+    step(O["page_menu_lea"], 1); assert R(UC_X86_REG_R13) == t1
+    step(O["page_mods_load"], 1); assert R(UC_X86_REG_RIP) == B + O["page_load"]
 def icon(p): step(O["page_icon_lea"], 2, rax=p); return R(UC_X86_REG_RSI) & 0xffff
-assert icons[icon(0)] == "PuzzlePiece" and all(icon(p) == struct.unpack("<H", mu.mem_read(B + O["page_icons"] + 2 * p, 2))[0] for p in range(1, O["page_count"]) if p != alt)
+assert icons[icon(0)] == "PuzzlePiece" and all(icon(p) == struct.unpack("<H", mu.mem_read(B + O["page_icons"] + 2 * p, 2))[0] for p in range(1, O["page_count"]) if p not in (alt, third or alt))
 assert not alt or icons[icon(alt)] == "PaintPalette"
+assert not third or icons[icon(third)] == "Wrench"
 def shared(p):
     t = mu.mem_read(p, 1)[0]
     return string(q(p + 8), q(p + 16)) if t == 0x18 else string(p + 1, t) if t < 0x18 else string(q(p + 8) + 16, q(p + 16))
@@ -209,8 +215,11 @@ assert call(ff, 0, 0) & 255 == 1 and call(ff, 0, 2**64 - 1) & 255 == 1
 if alt:
     call(fl, label, alt); assert shared(label) == "Themes", shared(label)
     assert call(ff, alt, 0) & 255 == 1 and call(ff, alt, 2**64 - 1) & 255 == 1
+    if third:
+        call(fl, label, third); assert shared(label) == "Mods", shared(label)
+        assert call(ff, third, 0) & 255 == 1 and call(ff, third, 2**64 - 1) & 255 == 1
     # every other page: same answer as Discord's own code, whatever the flags
-    ask = lambda: [call(ff, p, f) & 255 for p in range(1, O["page_count"]) if p != alt for f in (0, 1, 2**64 - 1, *(1 << b | o for b in range(0, 64, 8) for o in (0, 1)))]
+    ask = lambda: [call(ff, p, f) & 255 for p in range(1, O["page_count"]) if p not in (alt, third or alt) for f in (0, 1, 2**64 - 1, *(1 << b | o for b in range(0, 64, 8) for o in (0, 1)))]
     ours = ask(); new10 = bytes(mu.mem_read(ff, 10)); mu.mem_write(ff, old["page_visible"][:10]); mu.ctl_flush_tb(); theirs = ask(); mu.mem_write(ff, new10); mu.ctl_flush_tb()
     assert ours == theirs and 0 in theirs and 1 in theirs
 print("settings tab: section, icon, label, visibility: OK")
@@ -247,11 +256,15 @@ if not O["btn_new"]: assert children(d) == 3
 else: assert len([x for x in seen if isinstance(x, bytes)]) == 2 and children(seen[-2]) == 3  # one block, in the page
 print("settings tab: content: OK")
 if alt:  # second tab: from its own entry in Discord's jump table, then page 0 again
-    call(E["t_page_themes"])
-    for start, want in ((O["page_alt_case"], ["Themes (1 active)", "One", "by me"]), (O["page_case"], ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"])):
+    call(E["t_page_themes"]); call(E["t_page_mods"])
+    for start, want in (*[(O["page_mods_case"], ["Mods", "Salmon"])] * bool(third), (O["page_alt_case"], ["Themes (1 active)", "One", "by me"]), (O["page_case"], ["BetterPhoenix 1.0", "Été 🐟!", "a rather long line, longer than an inline string"])):
         seen.clear(); mu.reg_write(UC_X86_REG_RSP, frame - 0x400); mu.reg_write(UC_X86_REG_RBP, frame); mu.reg_write(UC_X86_REG_RSI, out)
         mu.emu_start(B + start, B + O["page_call"] + 5, count=2000000)
         assert R(UC_X86_REG_RIP) == B + O["page_call"] + 5 and texts() == want, seen
+        if O["btn_new"] and want[0] == "Mods":
+            x = [x for x in seen if isinstance(x, tuple) and x[0] == "button"]; assert [b[1:4] for b in x] == [("bp-mod-off-saumons", "Disable", 1)]
+            call(q(x[0][5] + 0x28), x[0][4] + 16, 0, 0, 0); assert string(call(E["t_action"]), 15) == "mod-off|saumons"
+            print("Mods tab: section, icon, label, visibility, opening, menu, content, click: OK")
         if O["btn_new"] and len(want) == 3 and want[1] == "One":
             got = [x for x in seen if isinstance(x, tuple) and x[0] == "button"]; divs = [x for x in seen if isinstance(x, bytes)]
             assert [x[1:4] for x in got] == [("bp-create-", "Create", 0), ("bp-open-é.css", "Open", 1), ("bp-delete-one.css", "Delete", 2)], got
@@ -263,3 +276,86 @@ if alt:  # second tab: from its own entry in Discord's jump table, then page 0 a
             print("buttons: id, label, look, click: OK")
     print("Themes tab: section, icon, label, visibility, content: OK")
 else: print("no Themes tab for this version")
+if not third: print("no Mods tab for this version")
+
+# ---- activity setting. Reading runs Discord's own code on settings made here; the lock and the writer are replaced.
+def activity_test():
+    app, entry, state, loc = q(call(E["t_app"])), alloc(0x100), alloc(0x10000), B + O["page_loc"]; settings = state + O["act_state"]; log = []
+    mu.mem_write(entry + O["act_id"], struct.pack("<Q", 0x1234567890))
+    handlers[B + O["act_session"]] = lambda: log.append(("account", R(ARG[0]) & 0xffffffff, R(ARG[1]) & 0xffffffff, R(ARG[2]))) or entry
+    def lock(): assert [R(ARG[1]), R(ARG[2])] == [entry + O["act_client"], loc]; w(R(ARG[0]), state); log.append("lock"); return R(ARG[0])
+    handlers[B + O["act_lock"]] = lock
+    handlers[B + O["act_unlock"]] = lambda: log.append("unlock" if q(R(ARG[0])) == state else "wrong guard") or 0
+    read = lambda: struct.unpack("<i", struct.pack("<I", call(E["t_activity"]) & 0xffffffff))[0]
+    # the byte is the one written by the setter of status.show_current_game, see the locator
+    jump = [a for a in range(B + O["act_read"], B + O["act_read"] + 0x30) if mu.mem_read(a, 3) == b"\x4c\x8d\x0d"][0]
+    table = jump + 7 + struct.unpack("<i", mu.mem_read(jump + 3, 4))[0]; case = table + struct.unpack("<i", mu.mem_read(table + 4 * O["act_key"], 4))[0]
+    absent, flag = (struct.unpack("<I", mu.mem_read(case + k, 4))[0] for k in (2, 12))
+    who = ("account", 0x44, 0x55, app)
+    assert read() == 0 and log == [who, "lock", "unlock"], log
+    mu.mem_write(settings + flag, b"\1"); assert read() == 1
+    mu.mem_write(settings + flag, b"\0"); mu.mem_write(settings + absent, struct.pack("<I", 2)); assert read() == 1  # never set: shared
+    written = []
+    def write():
+        sp = R(UC_X86_REG_RSP); written.append((string(R(ARG[0]), R(ARG[1])), q(R(ARG[2])), mu.mem_read(R(ARG[2]) + 8, 1)[0], R(ARG[3]), q(sp + 0x28), q(sp + 0x30))); return 0
+    handlers[B + O["act_set"]] = write
+    handlers[B + O["act_second"]] = lambda: 0x77 if R(ARG[0]) == entry + O["act_client"] else 0
+    for v in (0, 1): assert call(E["t_set_activity"], v) & 255 == 1
+    assert written == [("status.show_current_game", 1 << 63 | 1, v, 0x1234567890, 0x77, app) for v in (0, 1)], written
+    # Discord busy, then nobody signed in: nothing is touched
+    log.clear(); w(app - 8, 1); assert read() == -1 and call(E["t_set_activity"], 1) & 255 == 0 and not log; w(app - 8, 0)
+    handlers[B + O["act_session"]] = lambda: 0
+    assert read() == -1 and call(E["t_set_activity"], 1) & 255 == 0 and not log and len(written) == 2
+    for f in ("session", "lock", "unlock", "set", "second"): del handlers[B + O["act_" + f]]
+    print("activity: read, write, busy, signed out: OK")
+if O["act_set"]: activity_test()
+else: print("no activity setting for this version")
+
+# ---- buttons next to the microphone. Discord's own code makes the component, the row of buttons and the buttons.
+def account_test():
+    # the name of a component is a String: Discord's allocator is Windows' heap
+    pe.parse_data_directories([1]); heap_calls = {b"GetProcessHeap": lambda: 1, b"HeapAlloc": lambda: alloc(R(ARG[2])), b"HeapFree": lambda: 1, b"HeapReAlloc": lambda: grown(R(ARG[2]), R(ARG[3]))}
+    def grown(old, n): new = alloc(n); mu.mem_write(new, bytes(mu.mem_read(old, n))); return new
+    for i in (i for e in pe.DIRECTORY_ENTRY_IMPORT for i in e.imports if i.name in heap_calls):
+        t = TRAP + 0x8000 + 16 * len(handlers); handlers[t] = heap_calls[i.name]; w(i.address, t)
+    ROW, MIC, NODE = 0x1110, 0x2220, 0x3330; log, parts = [], []
+    handlers[B + O["node_new"]] = lambda: NODE
+    handlers[B + O["row_child"]] = lambda: log.append(("child", R(ARG[0]), R(ARG[1]))) or R(ARG[0])
+    def push(): parts.append(bytes(mu.mem_read(R(ARG[1]), 0x168))); log.append(("component", R(ARG[0]))); return R(ARG[0])
+    handlers[B + O["node_push"]] = push
+    def button():
+        b = R(ARG[1]); at = lambda o, f: struct.unpack(f, mu.mem_read(b + o, struct.calcsize(f)))[0]
+        return element(("account", shared(b + 0x1b8 + 8), shared(b + 0x1e0), icons[at(0x33a, "<H")], at(0x33c, "B"), at(0x350, "B"), at(0x357, "B"), q(b + 0x2e8), q(b + 0x2f0)))
+    handlers[B + O["btn_any"]] = button
+    def draw_row():
+        log.clear(); parts.clear(); mu.reg_write(UC_X86_REG_RSP, STACK + 0x180000)
+        mu.reg_write(UC_X86_REG_RCX, ROW); mu.reg_write(UC_X86_REG_RDX, MIC)
+        mu.emu_start(B + O["row_append"], B + O["row_append"] + 5, count=2000000)
+        assert R(UC_X86_REG_RIP) == B + O["row_append"] + 5 and R(UC_X86_REG_RAX) == ROW and R(UC_X86_REG_RSP) == STACK + 0x180000
+        if not parts: assert log == [("child", ROW, MIC)]; return []
+        assert log == [("component", ROW), ("child", ROW, MIC)]  # ours, then the microphone, as before
+        # the closure is somewhere in the component: count, count, then what it gets
+        words = struct.unpack("<45Q", parts[0]); inside = lambda a: S <= a < S + ps.OPTIONAL_HEADER.SizeOfImage
+        rc, table = next((a, t) for a, t in zip(words, words[1:]) if inside(t) and HEAP <= a < HEAP + 0x400000)
+        assert q(rc) == q(rc + 8) == 1 << 40 and q(table + 8) == q(table + 16) == 8
+        found = []
+        for slot in (3, 4, 5):
+            seen.clear(); out = alloc(64); assert call(q(table + 8 * slot), out, rc + 16, 0, 0) == out
+            found.append([x for x in seen if isinstance(x, tuple)]); assert len([x for x in seen if isinstance(x, bytes)]) == 1
+        assert found[0] == found[1] == found[2]; return found[0]
+    def add(l, icon, danger): p, n = text(l); return call(E["t_account_add"], p, n, icons.index(icon), danger) & 0xffffffff
+    assert draw_row() == []  # no button: Discord's own row
+    a = add("Hide \u00e9", "GameController", 0); b = add("B", "Star", 1); assert a >> 31 == b >> 31 == 1 and a != b
+    x, y = draw_row(); print("  ", x[1:7], y[1:7])
+    assert x[2:7] == ("Hide \u00e9", "GameController", 1, 1, 8) and y[2:7] == ("B", "Star", 1, 1, 3) and x[1] != y[1]
+    def click(e): call(q(e[8] + 0x28), e[7] + 16, 0, 0, 0); return call(E["t_clicked"]) & 0xffffffff
+    assert click(x) == a and click(y) == b
+    p, n = text("Show"); assert call(E["t_account_update"], a, p, n, icons.index("Eye"), 1) & 255 == 1
+    z = draw_row(); assert z[0][2:7] == ("Show", "Eye", 1, 1, 3) and z[0][1] != x[1] and click(z[0]) == a and click(x) == a
+    call(E["t_account_remove"], a); z = draw_row(); assert len(z) == 1 and z[0][2] == "B" and click(z[0]) == b
+    assert call(E["t_account_update"], a, p, n, 0, 0) & 255 == 0
+    rest = [add("n%d" % i, "Star", 0) for i in range(12)]; assert sum(map(bool, rest)) == 7 and len(draw_row()) == 8
+    for i in (b, *filter(None, rest)): call(E["t_account_remove"], i)
+    assert draw_row() == []; print("account row: order, component, icon, look, click, 8 buttons at most: OK")
+if O["row_append"]: account_test()
+else: print("no buttons next to the microphone for this version")

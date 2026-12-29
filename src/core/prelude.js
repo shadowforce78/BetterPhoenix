@@ -15,24 +15,33 @@
     };
 
     class Button {
-        #id; #label; #icon; #onClick;
-        constructor({ label, icon = 'PuzzlePiece', onClick } = {}) {
+        #id; #label; #icon; #danger; #onClick;
+        constructor({ label, icon = 'PuzzlePiece', danger = false, onClick } = {}, account = false) {
             this.#label = String(label ?? '');
             this.#icon = String(icon);
+            this.#danger = Boolean(danger);
             this.#onClick = fn(onClick, 'onClick');
-            this.#id = N.addButton(this.#label, this.#icon);
+            this.#id = N.addButton(this.#label, this.#icon, account, this.#danger);
             buttons.set(this.#id, this);
         }
         get label() { return this.#label; }
-        set label(v) { this.#change(String(v), this.#icon); }
+        set label(v) { this.#change(String(v), this.#icon, this.#danger); }
         get icon() { return this.#icon; }
-        set icon(v) { this.#change(this.#label, String(v)); }
+        set icon(v) { this.#change(this.#label, String(v), this.#danger); }
+        get danger() { return this.#danger; }
+        set danger(v) { this.#change(this.#label, this.#icon, Boolean(v)); }
+        /** several changes, drawn once */
+        update({ label = this.#label, icon = this.#icon, danger = this.#danger } = {}) {
+            this.#change(String(label), String(icon), Boolean(danger));
+        }
         set onClick(f) { this.#onClick = fn(f, 'onClick'); }
-        #change(label, icon) {
+        #change(label, icon, danger) {
             if (!this.#id) throw new Error('ce bouton a été retiré');
-            N.updateButton(this.#id, label, icon);
+            if (label === this.#label && icon === this.#icon && danger === this.#danger) return;
+            N.updateButton(this.#id, label, icon, danger);
             this.#label = label;
             this.#icon = icon;
+            this.#danger = danger;
         }
         remove() {
             if (!this.#id) return;
@@ -60,6 +69,16 @@
     };
     const structured = v => JSON.parse(JSON.stringify(v));
 
+    const watchers = new Set();
+    const activity = {
+        get shared() { return N.activity(); },
+        setShared(value) {
+            if (typeof value !== 'boolean') throw new TypeError('setShared needs true or false');
+            N.setActivity(value);
+        },
+        onChange(f) { fn(f, 'onChange'); const w = { f }; watchers.add(w); return () => { watchers.delete(w); }; },
+    };
+
     let nextTimer = 1;
     const timer = repeat => (f, ms = 0, ...args) => {
         fn(f, 'le rappel');
@@ -84,16 +103,23 @@
         mod: Object.freeze(info.mod),
         ui: Object.freeze({
             addServerButton: options => new Button(options),
+            addAccountButton: options => new Button(options, true),
             icons: Object.freeze(info.icons),
         }),
         effects: Object.freeze({
             rain({ image, count = 40, size = 60 } = {}) { N.rain(String(image ?? ''), count | 0, size | 0); },
         }),
+        activity: Object.freeze(activity),
         storage: Object.freeze(storage),
     }));
 
     return Object.freeze({
         click: id => Button.click(id),
+        async activity() {
+            const now = N.activity();
+            // one failing handler must not stop the others
+            await Promise.all([...watchers].map(async w => w.f(now)));
+        },
         timer(id) {
             const t = timers.get(id);
             if (!t) return;

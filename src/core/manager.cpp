@@ -467,14 +467,6 @@ DWORD WINAPI worker(void *)
         g_clicks.clear(); // clicks made while a window was open were about an older tab
     }
 }
-void clicked(const std::string &action, const std::string &argument)
-{
-    std::lock_guard l(g_lock);
-    if (g_clicks.size() < 4)
-        g_clicks.emplace_back(action, argument);
-    g_wake.notify_one();
-}
-
 using Look = PageButton;
 PageLine buttons(std::vector<PageButton> b) { return {0, "", std::move(b)}; }
 
@@ -523,12 +515,19 @@ void editor(std::vector<PageLine> &v, const std::string &name, bool gradient)
 }
 } // namespace
 
+void manager_click(const std::string &action, const std::string &argument)
+{
+    std::lock_guard l(g_lock);
+    if (g_clicks.size() < 4)
+        g_clicks.emplace_back(action, argument);
+    g_wake.notify_one();
+}
+
 void manager_start(const fs::path &folder, HWND discord, void (*changed)(), void (*log)(const std::string &))
 {
     g_dir = folder, g_themes = folder / L"themes", g_discord = discord, g_changed = changed, g_log = log;
     if (!page_has_buttons())
         return;
-    page_on_click(clicked);
     if (HANDLE t = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr))
         CloseHandle(t);
 }

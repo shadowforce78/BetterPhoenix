@@ -1,0 +1,8 @@
+{
+  "name": "Game Activity Toggle",
+  "version": "1.0.0",
+  "author": "SaumonDeLuxe",
+  "description": "A button next to the microphone that shows or hides the game you are playing.",
+  "api": 1,
+  "main": "index.js"
+}

@@ -1,4 +1,5 @@
 // Petite DLL de test : expose ui.cpp et patch.hpp a l'emulateur.
+#include "../src/core/account.hpp"
 #include "../src/core/page.hpp"
 #include "../src/core/theme.hpp"
 #include "../src/core/ui.hpp"
@@ -19,11 +20,15 @@ X int t_setup(const uint32_t *v, uint64_t base, bp::Cave *cave, uint8_t *stubs, 
     g.icons.assign(icon_count, "");
     g.icons[icons[0]] = "PuzzlePiece";
     g.icons[icons[1]] = "PaintPalette";
+    g.icons[icons[2]] = "Wrench";
     page_init(g, base, cave);
     bp::Hooks h = ui_hooks();
     h.page = page_hook();
     g_cave = cave;
     h.themes = theme_init(g, base, cave, g_why);
+    account_init(g, base, cave);
+    account_on_click([](uint32_t b) { g_clicked = b; });
+    h.account = account_hook();
     return bp::make_patches(g, base, (uint64_t)cave, (uint64_t)stubs, h, stubs, p);
 }
 X uint32_t t_add(const char *l, size_t n, uint16_t i) { return ui_add(l, n, i); }
@@ -36,6 +41,7 @@ X void t_page_themes()
     page_set(kTabThemes, {{bp::kTextHeading, "Themes (1 active)"}, {0, "", {{"Create", "create", "", PageButton::kPrimary}, {"Open", "open", "é.css"}}},
                           {bp::kTextTitle, "One"}, {bp::kTextSmall, "by me"}, {0, "", {{"Delete", "delete", "one.css", PageButton::kDanger}}}});
 }
+X void t_page_mods() { page_set(kTabMods, {{bp::kTextHeading, "Mods"}, {bp::kTextTitle, "Salmon"}, {0, "", {{"Disable", "mod-off", "saumons"}}}}); }
 X const char *t_action() { return g_action.c_str(); }
 X void t_remove(uint32_t b) { ui_remove(b); }
 X const char *t_why() { return g_why.c_str(); }
@@ -43,3 +49,9 @@ X uint64_t *t_app() { return &g_cave->app; }
 X uint64_t *t_themes() { return &g_cave->themes; }
 X int t_gradient() { return theme_gradient(); }
 X int t_refresh() { return theme_refresh(g_why); }
+X uint64_t *t_view() { return &g_cave->view; }
+X int t_activity() { return activity_read(); }
+X int t_set_activity(int v) { return activity_write(v); }
+X uint32_t t_account_add(const char *l, size_t n, uint16_t i, int danger) { return account_add({l, n}, i, danger); }
+X int t_account_update(uint32_t b, const char *l, size_t n, uint16_t i, int danger) { return account_update(b, {l, n}, i, danger); }
+X void t_account_remove(uint32_t b) { account_remove(b); }
