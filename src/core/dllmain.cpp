@@ -6,6 +6,7 @@
 //                  messages : rien n'est en train d'etre dessine.
 // Aucun fichier de Discord n'est modifie. Le redemarrer enleve tout.
 #include "account.hpp"
+#include "details.hpp"
 #include "effects.hpp"
 #include "glass.hpp"
 #include "host.hpp"
@@ -115,6 +116,39 @@ bool write_code(uint32_t rva, const uint8_t *bytes, size_t n)
     return true;
 }
 
+// How this Windows writes numbers, dates and names of languages, for the tooltips of the servers.
+std::string narrow(const wchar_t *s)
+{
+    char r[400] = "";
+    return WideCharToMultiByte(CP_UTF8, 0, s, -1, r, sizeof r, nullptr, nullptr) ? r : "";
+}
+std::string write_number(uint64_t n)
+{
+    wchar_t mark[8] = L"";
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_STHOUSAND, mark, 8);
+    std::string s = std::to_string(n);
+    for (size_t i = s.size(); i > 3; s.insert(i, narrow(mark)))
+        i -= 3;
+    return s;
+}
+std::string write_date(int64_t milliseconds)
+{
+    const uint64_t t = (uint64_t)(milliseconds + 11644473600000) * 10000; // since 1601, in units of 100 ns
+    const FILETIME f{(DWORD)t, (DWORD)(t >> 32)};
+    SYSTEMTIME utc, here;
+    wchar_t s[100] = L"";
+    if (!FileTimeToSystemTime(&f, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &here) ||
+        !GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &here, nullptr, s, 100, nullptr))
+        return {};
+    return narrow(s);
+}
+std::string write_language(const std::string &code)
+{
+    const std::wstring name(code.begin(), code.end());
+    wchar_t s[100] = L"";
+    return IsValidLocaleName(name.c_str()) && GetLocaleInfoEx(name.c_str(), LOCALE_SLOCALIZEDDISPLAYNAME, s, 100) ? narrow(s) : code;
+}
+
 bool apply()
 {
     if (!g_cave)
@@ -126,6 +160,7 @@ bool apply()
     hooks.themes = g_themes;
     hooks.account = g_themes ? account_hook() : 0;
     hooks.top = g_themes ? top_hook() : 0;
+    hooks.tooltip = details_known();
     const int count = bp::make_patches(g_o, (uint64_t)g_exe, (uint64_t)g_cave, (uint64_t)g_stubs, hooks, stub, p);
     for (int i = 0; i < count; i++) // tout verifier avant d'ecrire quoi que ce soit
         if (memcmp(g_exe + p[i].rva, p[i].expect, p[i].mask))
@@ -455,6 +490,7 @@ DWORD WINAPI mods_thread(void *)
                 log_line("themes not available for this version of Discord" + (why.empty() ? "" : ": " + why));
             else
                 account_init(g_o, (uint64_t)g_exe, g_cave); // needs what the themes save while Discord draws
+            details_init(g_o, (uint64_t)g_exe, g_cave, {write_number, write_date, write_language});
             if (!activity_known())
                 log_line("activity setting not available for this version of Discord");
             if (!account_has_buttons())
@@ -501,6 +537,10 @@ DWORD WINAPI mods_thread(void *)
         p.hide_typing = [](bool hidden) { __atomic_store_n(&g_cave->quiet, hidden, __ATOMIC_RELAXED); };
     else
         log_line("typing notices cannot be hidden in this version of Discord");
+    if (details_known())
+        p.set_details = details_set;
+    else
+        log_line("mods cannot add server details to tooltips in this version of Discord");
     p.rain = effects_rain;
     p.icons = g_o.icons;
     p.discord_version = discord_version();

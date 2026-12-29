@@ -14,7 +14,7 @@ static std::string logs;
 static std::map<uint32_t, std::string> btn;
 static std::atomic<int> reads, tops;
 static int rains, asked = -1, hidden = -1;
-static std::string problem = "?";
+static std::string problem = "?", details = "?";
 static std::vector<ModInfo> mods;
 static bool running(const std::string &id, bool want)
 {
@@ -83,6 +83,11 @@ int main()
     fs::copy("mods/game-activity-toggle", m / "game-activity-toggle", fs::copy_options::recursive);
     fs::copy("mods/invisible-typing", m / "invisible-typing", fs::copy_options::recursive);
     fs::copy("mods/read-all", m / "read-all", fs::copy_options::recursive);
+    fs::copy("mods/server-details", m / "server-details", fs::copy_options::recursive);
+    mk("infos", "const s=phoenix.servers; const no=(n,x)=>{try{s.setDetails(x);console.log('ACCEPTE',n)}catch(e){console.log('INFO'+n,e.name,e.message)}};"
+                "no(1,[{show:'token'}]); no(2,'owner'); no(3,[{show:'owner',text:'x'}]); no(4,[{show:'owner',text:'{}'+'x'.repeat(61)}]); no(5,Array(11).fill({show:'owner'})); no(6,[null]);"
+                "console.log('INFOS',s.hasDetails); s.setDetails([{show:'roles',text:'\xe2\x9c\xa8 {} r'},{show:'boosts'}]);"
+                "phoenix.ui.addServerButton({label:'moins',onClick(){s.setDetails([])}})");
     mk("lu", "const s=phoenix.servers; await s.markAllRead().catch(e=>console.log('SANS CLIC',e.message)); setTimeout(()=>s.markAllRead().catch(e=>console.log('MINUTEUR',e.message)),1);"
              "phoenix.ui.addServerButton({label:'tard',async onClick(){await new Promise(r=>setTimeout(r,20)); s.markAllRead().catch(e=>console.log('TROP TARD',e.message))}});"
              "phoenix.ui.addServerButton({label:'vite',onClick(){s.markAllRead().catch(e=>console.log('VITE',e.message))}})");
@@ -112,6 +117,7 @@ int main()
     p.remove_account_button = [](uint32_t b) { std::lock_guard g(mx); btn.erase(b); };
     p.set_activity = [](bool s) { std::lock_guard g(mx); asked = s; };
     p.mark_read = [] { reads++; };
+    p.set_details = [](const std::vector<Detail> &l) { std::lock_guard g(mx); details.clear(); for (auto &x : l) details += x.before + "<" + kDetailNames[(int)x.kind] + ">" + x.after + "|"; };
     p.hide_typing = [](bool h) { std::lock_guard g(mx); hidden = h; };
     p.mods_switched = [](const std::string &s) { std::lock_guard l(mx); problem = s; };
     p.icons = {"PuzzlePiece", "Star", "GameController", "Keyboard", "DoubleCheckmark", "CircleQuestion", "CheckmarkLarge", "Warning"};
@@ -226,6 +232,15 @@ int main()
     CHECK(shown("Show when I am typing") && quiet(true));
     host_enable("invisible-typing", false);
     CHECK(quiet(false));
+    // server details: the lines of every mod, one after the other, and nothing left behind
+    auto lines = [&](const std::string &mine, const std::string &theirs) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (details == mine + theirs || details == theirs + mine) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    const std::string two = "✨ <roles> r|<boosts>|", all8 = "Owner: <owner>|Created: <created>|Joined: <joined>|Members: <members>|Channels: <channels>|Roles: <roles>|Boosts: <boosts>|Language: <language>|";
+    CHECK(has("INFO1 TypeError") && has("INFO2 TypeError") && has("INFO3 TypeError") && has("INFO4 RangeError") && has("INFO5 RangeError") && has("INFO6 TypeError") && has("INFOS true") && lines(two, all8));
+    host_click(find("moins"));
+    CHECK(lines("", all8));
+    host_enable("server-details", false);
+    CHECK(has("[server-details] retire") && lines("", ""));
+    { std::lock_guard l(mx); CHECK_LOCKED(logs.find("ACCEPTE") == std::string::npos); }
     fs::remove_all(m / "ok");
     CHECK(has("[ok] retire") && !find("n=2"));
     for (int i = 0; i < 30; i++) { { std::lock_guard l(mx); if (std::none_of(mods.begin(), mods.end(), [](auto &x) { return x.id == "ok"; })) break; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); CHECK(i < 29); }

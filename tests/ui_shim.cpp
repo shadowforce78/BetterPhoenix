@@ -1,5 +1,6 @@
 // Petite DLL de test : expose ui.cpp et patch.hpp a l'emulateur.
 #include "../src/core/account.hpp"
+#include "../src/core/details.hpp"
 #include "../src/core/page.hpp"
 #include "../src/core/theme.hpp"
 #include "../src/core/ui.hpp"
@@ -30,6 +31,8 @@ X int t_setup(const uint32_t *v, uint64_t base, bp::Cave *cave, uint8_t *stubs, 
     account_on_click([](uint32_t b) { g_clicked = b; });
     h.account = account_hook();
     h.top = top_hook();
+    details_init(g, base, cave, {[](uint64_t n) { return std::to_string(n); }, [](int64_t t) { return "@" + std::to_string(t); }, [](const std::string &s) { return "<" + s + ">"; }});
+    h.tooltip = details_known();
     return bp::make_patches(g, base, (uint64_t)cave, (uint64_t)stubs, h, stubs, p);
 }
 X uint32_t t_add(const char *l, size_t n, uint16_t i) { return ui_add(l, n, i); }
@@ -52,6 +55,13 @@ X int t_gradient() { return theme_gradient(); }
 X int t_refresh() { return theme_refresh(g_why); }
 X uint64_t *t_view() { return &g_cave->view; }
 X void t_quiet(int v) { g_cave->quiet = (uint8_t)v; }
+X void t_details(int first, int count) // that many kinds, from the first one
+{
+    std::vector<Detail> l;
+    for (int i = first; i < first + count; i++)
+        l.push_back({(DetailKind)i, std::string(kDetailNames[i]) + "=", "."});
+    details_set(l);
+}
 X int t_servers() { return servers_read(); }
 X int t_activity() { return activity_read(); }
 X int t_set_activity(int v) { return activity_write(v); }

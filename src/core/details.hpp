@@ -1,0 +1,15 @@
+// Text that mods add to the tooltip of a server: its owner, its age, its members...
+// Mods only choose the lines. The values are read and drawn here, on the interface thread, and never reach JavaScript.
+#pragma once
+#include "../common/patch.hpp"
+#include "host.hpp"
+
+struct DetailFormat // how the user's Windows writes them; an empty answer leaves the line out
+{
+    std::string (*number)(uint64_t);
+    std::string (*date)(int64_t milliseconds); // since 1970
+    std::string (*language)(const std::string &code); // "fr" -> "French"
+};
+void details_init(const bp::Offsets &o, uint64_t base, bp::Cave *cave, const DetailFormat &format);
+bool details_known();                               // false: not possible in this version of Discord. Else Cave::tooltip is ready
+void details_set(const std::vector<Detail> &lines); // mod thread, does not block. Seen the next time a tooltip is drawn

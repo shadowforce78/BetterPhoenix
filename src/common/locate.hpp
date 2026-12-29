@@ -86,6 +86,13 @@ namespace bp
         uint32_t rail_call = 0;                                     // draws the whole list: (out: a div, ...)
         uint32_t div_full = 0, div_min = 0, div_fixed = 0;          // styles, (out, div): 100% wide and high ; may shrink to 0 ; never shrinks
         uint32_t div_center = 0, div_pad = 0;                       // centers its children ; (out, div, pixels): space above and below
+        // Text in the tooltip of a server. Optional too: tip_lea is 0 without it.
+        uint32_t tip_lea = 0, tip_table = 0;      // lea rdx, [table of the closure that fills the tooltip], and that table
+        uint32_t tip_client = 0, tip_server = 0;  // in the closure: the client of the account, id of the server
+        uint32_t srv_owner = 0, srv_boosts = 0, srv_locale = 0, srv_members = 0, srv_joined = 0; // in an entry of the table of the servers
+        uint32_t srv_roles = 0, srv_channels = 0; // same: pointer to the shared table of the roles ; { pointer, count } of 16 byte ids
+        uint32_t chan_map = 0, chan_get = 0, chan_type = 0; // channels in the locked state ; (map, &id) -> channel, or null ; its kind
+        uint32_t user_map = 0, user_get = 0;      // same for the users Discord knows
         std::vector<std::string> icons;
     };
 
@@ -148,6 +155,11 @@ namespace bp
                 o = p;
             else
                 std::swap(err_, top_err_);
+            p = o;
+            if (details(p))
+                o = p;
+            else
+                std::swap(err_, details_err_);
             return true;
         }
         const std::string &error() const { return err_; }
@@ -164,6 +176,7 @@ namespace bp
         const std::string &typing_error() const { return typing_err_; }
         const std::string &reading_error() const { return reading_err_; }
         const std::string &top_error() const { return top_err_; }
+        const std::string &details_error() const { return details_err_; }
 
     private:
         struct Section
@@ -175,7 +188,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_;
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -1297,6 +1310,161 @@ namespace bp
             o.rail_call = c;
             return true;
         }
+        // Text in the tooltip of a server. Discord fills it with a closure that returns an element, or nothing. We put our own
+        // function in a copy of its table. The numbers come from the table of the servers; where each one is comes from the
+        // names Discord gives them when it saves a server to disk, checked against the code that reads that table.
+        bool details(Offsets &o)
+        {
+            if (!o.read_map || !o.page_call || !o.div_new)
+                return fail("server details: need the servers and the components of the settings");
+            const auto m = scan("48 89 41 ?? 48 89 71 ?? 88 59 ?? 0F 10 45 F0 0F 10 4D 00 0F 10 55 10 0F 29 01 0F 29 49 10 0F 29 51 20 48 8B 45 20 48 89 41 30 "
+                                "C6 45 2F 00 E8 ?? ?? ?? ?? 90 48 8D 15 ?? ?? ?? ?? 48 81 C4 B8 00 00 00");
+            if (m.size() != 1)
+                return fail("server details: tooltip: " + count(m));
+            const uint32_t lea = m[0] + 0x34, table = rel(lea, 3, 7), client = get<uint8_t>(m[0] + 3), server = get<uint8_t>(m[0] + 7);
+            const uint64_t slot[6] = {get<uint64_t>(table), get<uint64_t>(table + 8), get<uint64_t>(table + 16), get<uint64_t>(table + 24), get<uint64_t>(table + 32), get<uint64_t>(table + 40)};
+            const uint32_t drop = (uint32_t)(slot[0] - base_), once = (uint32_t)(slot[3] - base_), draw = (uint32_t)(slot[4] - base_);
+            if (slot[1] != 0x50 || slot[2] != 8 || slot[4] != slot[5] || function(draw) != draw || function(once) != once || client != 0x38 || server != 0x40)
+                return fail("server details: unexpected closure");
+            // called once: calls the other one with the same arguments, then frees the closure
+            const auto a = scan("48 89 CE 48 89 55 F8 E8 ?? ?? ?? ?? 90 48 8B 4D F8 E8 ?? ?? ?? ?? 48 89 F0", once, once + 0x33);
+            if (a.size() != 1 || rel(a[0] + 7, 1, 5) != draw || rel(a[0] + 17, 1, 5) != drop)
+                return fail("server details: unexpected call");
+            // it is the tooltip of a server, it reads the state of the account we expect, and returns an element or nothing
+            const auto b = scan("48 8D 70 38 4C 8B 68 40 4C 8D 05 ?? ?? ?? ?? 48 8D 4D ?? 48 89 F2 E8", draw, draw + 0x100);
+            if (b.size() != 1 || rel(b[0] + 22, 1, 5) != o.act_lock || !location(rel(b[0] + 8, 3, 7)).ends_with("src\\rail\\items.rs"))
+                return fail("server details: unexpected arguments");
+            const auto c = scan("48 8D 4D ?? 48 8D 95 ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 0F 10 45 ?? 0F 10 8D ?? ?? ?? ?? 41 0F 11 4F 10 41 0F 11 07", draw, draw + 0x1400);
+            const auto d = scan("49 C7 07 00 00 00 00", draw, draw + 0x1400);
+            if (c.size() != 1 || d.size() != 1 || rel(c[0] + 11, 1, 5) != o.page_any)
+                return fail("server details: unexpected answer: " + count(c) + ", " + count(d));
+            int tooltip = 0;
+            for (uint32_t x = draw; x < draw + 0x1000; x++)
+                if (get<uint8_t>(x) == 0x48 && get<uint8_t>(x + 1) == 0x8d && (get<uint8_t>(x + 2) & 0xc7) == 5)
+                    tooltip += named(x, "guild-tooltip-sort") + named(x, "guild-tooltip-affinity-answers");
+            if (tooltip != 2)
+                return fail("server details: not the tooltip of a server");
+
+            // A server saved to disk: its properties first, then what else is known about it.
+            // "lea r9, [rax + field] ; lea rdx, name ; lea rcx, ... ; mov r8d, length ; call"
+            uint32_t save = 0, owner = 0, boosts = 0, locale = 0, members = 0, joined = 0;
+            for (uint32_t x : scan("4C 8D 88 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 20 41 B8 1A 00 00 00 E8"))
+                if (named(x + 7, "premium_subscription_count"))
+                    save = save ? ~0u : function(x), boosts = get<uint32_t>(x + 3);
+            for (uint32_t x : scan("4C 8D 88 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 20 41 B8 ?? 00 00 00 E8", save, save == ~0u ? 0 : save + 0xa00))
+            {
+                const uint32_t n = get<uint8_t>(x + 21);
+                owner = n == 8 && named(x + 7, "owner_id") ? get<uint32_t>(x + 3) : owner;
+                locale = n == 16 && named(x + 7, "preferred_locale") ? get<uint32_t>(x + 3) : locale;
+            }
+            for (uint32_t x : scan("4C 8D 8E ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8 0C 00 00 00 E8 ?? ?? ?? ?? 48 85 C0 0F 85 ?? ?? ?? ?? 80 7C 24 28 01 75"))
+            {
+                const auto j = scan("48 81 C6 ?? ?? 00 00 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 28 41 B8 0C 00 00 00 49 89 F1 E8", x, x + 0x60);
+                const uint32_t f = function(x);
+                if (!named(x + 7, "member_count") || j.size() != 1 || !named(j[0] + 7, "joined_at_ms"))
+                    continue;
+                const auto props = scan("48 89 F1 48 89 FA E8", f, x); // the properties are at the start
+                if (members || props.size() != 1 || rel(props[0] + 6, 1, 5) != save)
+                    return fail("server details: unexpected saved server");
+                members = get<uint32_t>(x + 3), joined = get<uint32_t>(j[0] + 3);
+            }
+            if (!save || save == ~0u || !owner || !boosts || !locale || !members || !joined)
+                return fail("server details: names of the fields");
+
+            // code that computes the position of an entry in the table of the servers. The entry starts with the id, then the same
+            // fields; they are read backwards from its end
+            const Section *t = section(".text");
+            std::vector<uint32_t> index;
+            for (uint32_t i = 0; i + 7 <= t->rsize; i++)
+                if (const uint8_t *x = f_ + t->raw + i; x[1] == 0x69 && x[2] >= 0xc0 && (x[0] & 0xfa) == 0x48 && !memcmp(x + 3, &o.read_entry, 4))
+                    index.push_back(t->rva + i);
+            auto uses = [&](uint32_t field)
+            {
+                int n = 0;
+                const uint32_t back = field + 8 - o.read_entry;
+                for (uint32_t i : index)
+                    if (const uint8_t *x = at(i, 0x1000))
+                        for (int k = 0; k + 4 <= 0x1000; k++)
+                            if (!memcmp(x + k, &back, 4))
+                            {
+                                n += function(i + k) == function(i);
+                                break;
+                            }
+                return n;
+            };
+            for (uint32_t f : {owner, boosts, members, joined})
+                if (uses(f) < 5)
+                    return fail("server details: field not used as expected");
+            if (!uses(locale)) // same block as the owner and the boosts, seldom read
+                return fail("server details: language not used as expected");
+
+            // what a member may do: everything for the owner, else it depends on the roles
+            const auto e = scan("49 8B 84 24 ?? ?? ?? FF 49 8B 8C 24 ?? ?? ?? FF 48 83 C1 10 F3 42 0F 6F 44 33 38 48 8B 55 38 48 89 55 F8 48 C7 45 D0 01 00 00 00 48 89 45 D8 48 89 4D E0");
+            if (e.size() != 1 || get<uint32_t>(e[0] + 4) != owner + 8 - o.read_entry)
+                return fail("server details: owner: " + count(e));
+            const auto g = scan("48 8D 4D D0 E8", e[0], e[0] + 0x60);
+            const uint32_t roles = get<uint32_t>(e[0] + 12) + o.read_entry - 8, may = g.size() == 1 ? rel(g[0] + 4, 1, 5) : 0;
+            if (!may || scan("83 39 01 75 ?? 48 8B 41 30 48 39 41 08 75 ??", may, may + 0x40).size() != 1 ||
+                scan("48 8B 59 10 48 8B 41 28", may, may + 0x60).size() != 1 || scan("48 83 7B 18 00", may, may + 0x80).size() != 1)
+                return fail("server details: unexpected roles");
+            // the count of the roles is at 0x28 after that pointer: "mov reg, [entry - x] ; cmp qword [reg + 0x28], 0"
+            int empty = 0;
+            const uint32_t back = roles + 8 - o.read_entry;
+            for (uint32_t i = 4; i + 9 <= t->rsize; i++)
+                if (const uint8_t *x = f_ + t->raw + i; !memcmp(x, &back, 4) && x[5] == 0x83 && ((x[6] >= 0x78 && x[6] < 0x80 && x[7] == 0x28 && !x[8]) || (x[6] == 0x7c && x[7] == 0x24 && x[8] == 0x28)))
+                    empty++;
+            if (empty < 10 || uses(roles) < 10)
+                return fail("server details: roles not used as expected");
+
+            // the channels of a server: a list of ids, looked up in the table of the channels, whose kind is then compared
+            const auto h = scan("4D 8B BE ?? ?? ?? FF 4D 85 FF 0F 84 ?? ?? ?? ?? 49 8B 9E ?? ?? ?? FF 49 C1 E7 04 4C 8D B7 ?? ?? 00 00 48 83 C3 08 BD 00 1C 08 00");
+            if (h.size() != 1)
+                return fail("server details: channels: " + count(h));
+            const uint32_t channels = get<uint32_t>(h[0] + 19) + o.read_entry - 8, chan = get<uint32_t>(h[0] + 30);
+            const auto i = scan("E8 ?? ?? ?? ?? 48 83 F8 01 75 ?? 48 3B 97 ?? ?? 00 00 73 ?? 48 8D 04 52 48 C1 E0 06 48 03 87 ?? ?? 00 00 0F B7 88 ?? ?? 00 00 83 F9 13", h[0], h[0] + 0xa0);
+            if (i.size() != 1 || get<uint32_t>(h[0] + 3) != get<uint32_t>(h[0] + 19) + 8 || get<uint32_t>(i[0] + 14) != chan + 0x30 || get<uint32_t>(i[0] + 31) != chan + 0x28 ||
+                uses(channels) < 5 || uses(channels + 8) < 5)
+                return fail("server details: unexpected channels");
+            // (map, &id) -> entry, or null. Entries are 0xc0 bytes for the channels, 0x90 for the users
+            auto getter = [&](const char *size)
+            { return scan(("56 48 83 EC 20 48 89 CE E8 ?? ?? ?? ?? " + std::string(size) + " 48 03 4E 28 45 31 C0 48 3B 56 30 49 0F 43 C8 A8 01 49 0F 44 C8 48 89 C8 48 83 C4 20 5E C3").c_str()); };
+            uint32_t channel = 0;
+            for (uint32_t x : getter("48 8D 0C 52 48 C1 E1 06"))
+                if (rel(x + 8, 1, 5) == rel(i[0], 1, 5))
+                    channel = channel ? ~0u : x;
+            if (!channel || channel == ~0u)
+                return fail("server details: no function for the channels");
+
+            // the name of a user: found in the table of the users, then the display name when there is one, else the user name
+            const auto j = scan("B9 ?? ?? 00 00 48 03 8D ?? ?? ?? ?? 48 8D 95 ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 85 C0 0F 84 ?? ?? ?? ?? 48 89 C1 44 89 F2 E8");
+            const auto k = scan("49 8D 88 ?? ?? 00 00 E8 ?? ?? ?? ?? 48 85 C0 0F 84 ?? ?? ?? ?? 48 89 C1 89 DA E8");
+            uint32_t user = 0, user_map = 0;
+            for (uint32_t x : j)
+            {
+                const uint32_t f = rel(x + 19, 1, 5), name = rel(x + 40, 1, 5);
+                const auto text = scan("48 83 79 30 00 0F 94 C0 48 83 79 38 00 4C 8D 41 30 41 0F 94 C1 41 08 C1 45 84 C9 B8 18 00 00 00 BE 30 00 00 00 48 0F 45 F0 48 8D 59 18 49 0F 44 D8", name, name + 0x60);
+                if (text.size() != 1 || scan("49 8B 56 18 4D 8B 46 20 48 83 C2 10", name, name + 0x160).size() != 1) // the text starts 0x10 bytes after the pointer
+                    continue;
+                for (uint32_t y : k) // same thing, from the start of the state rather than from the lock
+                    if (rel(y + 7, 1, 5) == f && rel(y + 26, 1, 5) == name && get<uint32_t>(y + 3) + 0x10 == get<uint32_t>(x + 1))
+                    {
+                        if (user && (user != f || user_map != get<uint32_t>(y + 3)))
+                            return fail("server details: two tables of users");
+                        user = f, user_map = get<uint32_t>(y + 3);
+                    }
+            }
+            const auto known = getter("48 8D 0C D2 48 C1 E1 04");
+            if (!user || std::find(known.begin(), known.end(), user) == known.end())
+                return fail("server details: names: " + count(j) + ", " + count(k));
+
+            o.tip_table = table, o.tip_client = client, o.tip_server = server;
+            o.srv_owner = owner + 8, o.srv_boosts = boosts + 8, o.srv_locale = locale + 8, o.srv_members = members + 8, o.srv_joined = joined + 8;
+            o.srv_roles = roles + 8, o.srv_channels = channels + 8;
+            o.chan_map = chan, o.chan_get = channel, o.chan_type = get<uint32_t>(i[0] + 38);
+            o.user_map = user_map, o.user_get = user;
+            o.tip_lea = lea;
+            return true;
+        }
         // file of a core::panic::Location
         std::string_view location(uint32_t rva) const { return str(get<uint64_t>(rva), get<uint64_t>(rva + 8)); }
     };
@@ -1318,11 +1486,13 @@ namespace bp
                                     X(row_append) X(row_child) X(node_new) X(node_component) X(node_push) \
                                     X(typing_call) X(typing_due) \
                                     X(read_now) X(read_collect) X(read_notify) X(read_send) X(read_free) X(read_map) X(read_entry) \
-                                    X(rail_call) X(div_full) X(div_min) X(div_fixed) X(div_center) X(div_pad)
+                                    X(rail_call) X(div_full) X(div_min) X(div_fixed) X(div_center) X(div_pad) \
+                                    X(tip_lea) X(tip_table) X(tip_client) X(tip_server) X(srv_owner) X(srv_boosts) X(srv_locale) X(srv_members) X(srv_joined) \
+                                    X(srv_roles) X(srv_channels) X(chan_map) X(chan_get) X(chan_type) X(user_map) X(user_get)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 11\n";
+        std::string s = "betterphoenix 12\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -1335,7 +1505,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 11\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 12\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

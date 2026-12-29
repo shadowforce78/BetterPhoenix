@@ -107,6 +107,33 @@ It cannot be undone, so there are rules: it only works while one of your `onClic
 at most once every 5 seconds. Otherwise the promise is rejected. Ask the user to confirm first, like `mods/read-all`, where
 the first click only turns the button red.
 
+### `phoenix.servers.setDetails(lines)`
+
+Adds lines to the tooltip that Discord shows when you point at a server. Each line has a `show`, what to write, and a
+`text`, where `{}` is replaced with the value:
+
+```js
+phoenix.servers.setDetails([
+    { show: 'owner', text: 'Owner: {}' },
+    { show: 'members', text: '{} members' },
+]);
+```
+
+| `show` | Value |
+|---|---|
+| `owner` | name of the owner. Only when Discord already knows them: nothing is asked to the network |
+| `created`, `joined` | dates, written the way Windows is set up |
+| `members` | how many members, online or not |
+| `channels` | how many channels, without categories and threads |
+| `roles` | how many roles, without `@everyone` |
+| `boosts` | how many boosts |
+| `language` | language of the server, unless it is `en-US`, what every server has until someone changes it |
+
+A line whose value is unknown or zero is left out. The mod never sees the values: BetterPhoenix writes them itself.
+
+Each call replaces the lines of your mod, 10 at most, and an empty list removes them. `phoenix.servers.hasDetails` is
+`false`, and `setDetails` throws, when this version of Discord is not supported.
+
 ### `phoenix.typing`
 
 "... is typing", as the others see it when the user writes.

@@ -20,11 +20,12 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for typing |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for typing |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
 | `src/core/account.cpp` | buttons next to the microphone, the *Share my activity* setting, and marking servers as read |
-| `src/core/element.hpp` | layout of Discord's own elements, shared by the two files above |
+| `src/core/details.cpp` | lines that mods add to the tooltips of the servers |
+| `src/core/element.hpp` | layout of Discord's own elements, shared by the files that build some |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
 | `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text and buttons |
 | `src/core/manager.cpp` | what the *Themes* tab shows, and what its buttons do |
@@ -227,6 +228,22 @@ follows the list down to the two functions that look for a server by its number,
 
 It cannot be undone, so the engine refuses it outside of a click, whatever the mod does.
 
+## Server details
+
+Discord fills the tooltip of a server with a Rust closure: it gets the client and the number of the server, and returns an
+element, or nothing. The instruction that loads the table of that closure (`lea`) is patched to read a pointer instead
+(`mov`), and gets our copy of the table, where the three ways to call it are ours. They call the original, then put its
+answer and our lines in a column. When no mod asks for a line, the answer of the original goes through untouched.
+
+The values are read in Discord's own state, with the lock that the original also takes just after. JavaScript never gets
+them. Where they are is not guessed from their value: when Discord saves a server to disk, it writes the name of each
+field next to its place. The locator reads that code (`owner_id`, `premium_subscription_count`, `preferred_locale`,
+`member_count`, `joined_at_ms`), then checks that the code that uses the table of the servers reads the same places. The
+owner and the roles are checked once more against the function that computes permissions, which starts by comparing the
+user with the owner. The creation date is part of the number of the server.
+
+Each text is kept forever, once: Discord may still point to it. That is a few bytes for each server you point at.
+
 ## Finding addresses
 
 `locate.hpp` contains no address. It searches for byte signatures in which everything that moves between builds is a
@@ -318,7 +335,7 @@ The last two need a copy of `Discord.exe`, which cannot be distributed. Run them
 pip install ziglang unicorn pefile capstone
 g++ -std=c++20 -O2 tests/locate_test.cpp -o /tmp/locate
 /tmp/locate Discord.exe /tmp/offsets.txt
-python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/account.cpp src/core/theme.cpp src/core/css.cpp
+python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/account.cpp src/core/details.cpp src/core/theme.cpp src/core/css.cpp
 python tests/emulate.py Discord.exe /tmp/offsets.txt /tmp/ui_shim.dll
 ```
 

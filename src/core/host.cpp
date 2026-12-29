@@ -25,6 +25,7 @@ namespace
 constexpr size_t kMemory = 64 << 20, kStack = 256 << 10, kStoreMax = 1 << 20, kFileMax = 8 << 20;
 constexpr auto kMaxRun = std::chrono::seconds(2);
 constexpr int kMaxTimers = 1000;
+constexpr size_t kMaxDetails = 10, kMaxDetailText = 60; // per mod, bytes per line
 
 Platform P;
 fs::path g_mods, g_data;
@@ -129,6 +130,23 @@ void set_quiet(Mod &m, bool quiet)
     m.quiet = quiet;
     mods += quiet ? 1 : -1;
     P.hide_typing(mods > 0);
+}
+// The tooltip of a server shows the lines of every mod, first come first served. Mod thread only.
+void set_details(Mod &m, std::vector<Detail> lines)
+{
+    static std::vector<std::pair<const Mod *, std::vector<Detail>>> all;
+    auto it = std::find_if(all.begin(), all.end(), [&](auto &x) { return x.first == &m; });
+    if (it == all.end() && lines.empty())
+        return;
+    if (it == all.end())
+        it = all.insert(it, {&m, {}});
+    it->second = std::move(lines);
+    if (it->second.empty())
+        all.erase(it);
+    std::vector<Detail> shown;
+    for (auto &x : all)
+        shown.insert(shown.end(), x.second.begin(), x.second.end());
+    P.set_details(shown);
 }
 Mod &mod(JSContext *c) { return *(Mod *)JS_GetContextOpaque(c); }
 std::string to_str(JSContext *c, JSValueConst v)
@@ -267,6 +285,37 @@ NATIVE(n_hide_typing)
     set_quiet(mod(c), JS_ToBool(c, a[0]));
     return JS_UNDEFINED;
 }
+NATIVE(n_has_details) { return JS_NewBool(c, !!P.set_details); }
+// kind, text before the value, text after it, and so on for each line
+NATIVE(n_set_details)
+{
+    if (!P.set_details)
+        return JS_ThrowPlainError(c, "nothing can be added to the tooltips of the servers in this version of Discord");
+    std::vector<Detail> lines;
+    int64_t n = 0;
+    if (JS_GetLength(c, a[0], &n) < 0)
+        return JS_EXCEPTION;
+    if (n > (int64_t)kMaxDetails * 3)
+        return JS_ThrowRangeError(c, "setDetails: %d lines at most", (int)kMaxDetails);
+    for (uint32_t i = 0; i + 2 < n; i += 3)
+    {
+        std::string s[3];
+        for (uint32_t k = 0; k < 3; k++)
+        {
+            JSValue v = JS_GetPropertyUint32(c, a[0], i + k);
+            s[k] = to_str(c, v);
+            JS_FreeValue(c, v);
+        }
+        const auto kind = std::find(std::begin(kDetailNames), std::end(kDetailNames), s[0]) - std::begin(kDetailNames);
+        if (kind == (int)DetailKind::kCount)
+            return JS_ThrowTypeError(c, "setDetails: unknown detail: %s", s[0].c_str());
+        if (s[1].size() + s[2].size() > kMaxDetailText)
+            return JS_ThrowRangeError(c, "setDetails: text too long, %d bytes at most", (int)kMaxDetailText);
+        lines.push_back({(DetailKind)kind, s[1], s[2]});
+    }
+    set_details(mod(c), std::move(lines));
+    return JS_UNDEFINED;
+}
 NATIVE(n_rain)
 {
     int count = 0, size = 0;
@@ -370,6 +419,8 @@ void unload(Mod &m)
         remove_button(b);
     m.buttons.clear();
     set_quiet(m, false);
+    if (P.set_details)
+        set_details(m, {});
     m.timers.clear();
     if (m.ctx)
     {
@@ -495,7 +546,7 @@ bool load(Mod &m, bool only_info = false)
                    {"clearTimer", n_clear_timer, 1}, {"readStore", n_read_store, 0}, {"writeStore", n_write_store, 1},
                    {"activity", n_activity, 0}, {"setActivity", n_set_activity, 1},
                    {"typing", n_typing, 0}, {"hideTyping", n_hide_typing, 1},
-                   {"markRead", n_mark_read, 0}};
+                   {"markRead", n_mark_read, 0}, {"hasDetails", n_has_details, 0}, {"setDetails", n_set_details, 1}};
     JSValue N = JS_NewObject(c), I = JS_NewObject(c), icons = JS_NewArray(c);
     for (auto &f : natives)
         JS_SetPropertyStr(c, N, f.name, JS_NewCFunction(c, f.fn, f.name, f.args));

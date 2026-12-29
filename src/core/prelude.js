@@ -95,6 +95,15 @@
                 waiting.push({ resolve, reject });
             });
         },
+        get hasDetails() { return N.hasDetails(); },
+        setDetails(lines) {
+            if (!Array.isArray(lines)) throw new TypeError('setDetails needs a list of { show, text }');
+            N.setDetails(lines.flatMap(line => {
+                const { show, text = '{}' } = line ?? {}, parts = String(text).split('{}');
+                if (parts.length !== 2) throw new TypeError('setDetails: the text needs {} once, where the value goes');
+                return [String(show), ...parts];
+            }));
+        },
     };
 
     let nextTimer = 1;

@@ -13,6 +13,16 @@ struct ModInfo
     bool operator==(const ModInfo &) const = default;
 };
 
+// A line in the tooltip of a server: some text around a value that the mod never sees.
+enum class DetailKind : uint8_t { kOwner, kCreated, kJoined, kMembers, kChannels, kRoles, kBoosts, kLanguage, kCount };
+constexpr const char *kDetailNames[] = {"owner", "created", "joined", "members", "channels", "roles", "boosts", "language"};
+static_assert(sizeof kDetailNames / sizeof *kDetailNames == (size_t)DetailKind::kCount);
+struct Detail
+{
+    DetailKind kind;
+    std::string before, after;
+};
+
 struct Platform
 {
     std::function<void(const std::string &)> log;
@@ -29,6 +39,8 @@ struct Platform
     std::function<void()> mark_read;
     // hides "X is typing..." from the others, or not; empty when it is not available. Must not block
     std::function<void(bool hidden)> hide_typing;
+    // lines of all the mods in the tooltips of the servers; empty when it is not available. Must not block
+    std::function<void(const std::vector<Detail> &)> set_details;
     std::function<void(const std::filesystem::path &image, int count, int size)> rain;
     std::function<void(const std::vector<ModInfo> &)> mods_changed; // optional, called on the mod thread
     std::function<void(const std::string &)> mods_switched; // optional: answer to host_enable, empty when it worked

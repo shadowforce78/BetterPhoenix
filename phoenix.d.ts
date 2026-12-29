@@ -27,6 +27,13 @@ interface AccountButton {
     remove(): void;
 }
 
+/**
+ * owner: name of its owner, when Discord knows them. created, joined: dates, written like Windows does. members: all of them.
+ * channels: without categories and threads. roles: without @everyone. boosts. language: only when the server chose one other
+ * than Discord's default, English.
+ */
+type ServerDetail = "owner" | "created" | "joined" | "members" | "channels" | "roles" | "boosts" | "language";
+
 declare const phoenix: {
     /** Version of this API. Matches "api" in mod.json. */
     readonly apiVersion: 1;
@@ -94,6 +101,15 @@ declare const phoenix: {
          * Gives how many channels and events were unread.
          */
         markAllRead(): Promise<number>;
+        /** Whether setDetails works with this version of Discord. */
+        readonly hasDetails: boolean;
+        /**
+         * Lines to add to the tooltip of every server, under what Discord shows. Each call replaces the lines of this mod;
+         * an empty list removes them. BetterPhoenix writes the values itself: the mod does not see them.
+         * A line is left out when Discord does not have its value, or when there is nothing to say (no boost).
+         * At most 10 lines. Throws when not available.
+         */
+        setDetails(lines: { show: ServerDetail; text?: string }[]): void;
     };
     /** "X is typing...", as the others see it. */
     readonly typing: {

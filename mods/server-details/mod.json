@@ -1,0 +1,8 @@
+{
+  "name": "Server Details",
+  "version": "1.0.0",
+  "author": "SaumonDeLuxe",
+  "description": "Point at a server to see its owner, when it was created, when you joined, and how many members, channels, roles and boosts it has.",
+  "api": 1,
+  "main": "index.js"
+}

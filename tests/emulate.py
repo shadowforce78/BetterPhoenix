@@ -38,7 +38,8 @@ def crt(name):
     a, b, c = R(UC_X86_REG_RCX), R(UC_X86_REG_RDX), R(UC_X86_REG_R8)
     if name == "malloc": return alloc(a)
     if name == "calloc": return alloc(a * b)
-    if name == "free": return 0
+    if name == "_aligned_malloc": assert b <= 16; return alloc(a)
+    if name in ("free", "_aligned_free"): return 0
     if name in ("memcpy", "memmove"): mu.mem_write(a, bytes(mu.mem_read(b, c))); return a
     if name == "memset": mu.mem_write(a, bytes([b & 255]) * c); return a
     if name == "memcmp": x, y = bytes(mu.mem_read(a, c)), bytes(mu.mem_read(b, c)); return ((x > y) - (x < y)) & 0xffffffff
@@ -118,7 +119,7 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "theme_lea1 theme_lea2 theme_lea3 theme_table theme_size theme_once theme_names theme_colors theme_json theme_json_size theme_skip theme_current "
          "theme_set theme_refresh theme_id_off theme_mix_off theme_call theme_rail glass_set glass_kind glass_hwnd btn_new btn_any div_new div_push "
          "act_session act_client act_id act_second act_lock act_unlock act_state act_read act_key act_set "
-         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad".split()]
+         "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad tip_lea tip_table tip_client tip_server srv_owner srv_boosts srv_locale srv_members srv_joined srv_roles srv_channels chan_map chan_get chan_type user_map user_get".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(4096)
 # Discord fills its theme table at startup from the embedded JSON; done here in Python
 if O["theme_table"]:
@@ -129,7 +130,7 @@ if O["theme_table"]:
         mu.mem_write(a + 0x60, struct.pack("<%dI" % O["theme_colors"], *[int(c[1:], 16) for c in x["colors"].values()])); mu.mem_write(a + O["theme_size"] - 4, bytes([t]))
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
 puzzle = alloc(16); mu.mem_write(puzzle, struct.pack("<III", *map(icons.index, ("PuzzlePiece", "PaintPalette", "Wrench"))))
-count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["tip_lea"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
 for i in range(count):
     b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
@@ -366,6 +367,79 @@ def servers_test():
 if O["read_send"]: servers_test()
 else: print("servers cannot be marked as read in this version")
 
+# Discord's allocator is Windows' heap, for strings and long lists of children
+pe.parse_data_directories([1]); heap_calls = {b"GetProcessHeap": lambda: 1, b"HeapAlloc": lambda: alloc(R(ARG[2])), b"HeapFree": lambda: 1, b"HeapReAlloc": lambda: grown(R(ARG[2]), R(ARG[3]))}
+def grown(old, n): new = alloc(n); mu.mem_write(new, bytes(mu.mem_read(old, n))); return new
+for i in (i for e in pe.DIRECTORY_ENTRY_IMPORT for i in e.imports if i.name in heap_calls):
+    t = TRAP + 0x8000 + 16 * len(handlers); handlers[t] = heap_calls[i.name]; w(i.address, t)
+
+# ---- tooltip of a server. Discord's own code finds the owner and the channels, and makes the column.
+def details_test():
+    app, state, loc = q(call(E["t_app"])), alloc(0x10000), B + O["page_loc"]; core = state + 0x10; ID, OWNER = 81384788765712384 << 2, 0x1234567890
+    follow = lambda a: a + 5 + struct.unpack("<i", mu.mem_read(a + 1, 4))[0]
+    def table(at, get, size, key, ids):  # Discord's ordered table: entries, then { id, position } in groups like those of the servers
+        find = follow(B + O[get] + 8); code_ = bytes(mu.mem_read(find, 0x60)); i = code_.index(b"\x48\x8b\x49\x58\xe8"); hashed = follow(find + i + 4)
+        places = 64; groups = alloc(places * 16 + places + 16) + places * 16; used = [0xff] * places; data = alloc(size * len(ids)); k = alloc(8)
+        w(at + 0x58, 0x1122334455667788)
+        for n, x in enumerate(ids):
+            w(k, x); h = call(hashed, 0x1122334455667788, k); p, step = h % places, 0
+            while not (free := [y % places for y in range(p, p + 16) if used[y % places] == 0xff]): step += 16; p = (p + step) % places
+            p = free[0]; used[p] = h >> 57; w(groups - (p + 1) * 16, x); w(groups - (p + 1) * 16 + 8, n); w(data + n * size + key, x)
+        mu.mem_write(groups, bytes(used + used[:16]))
+        for o, x in ((0x28, data), (0x30, len(ids)), (0x38, groups), (0x40, places - 1), (0x50, len(ids))): w(at + o, x)
+        return data
+    kinds = {1000: 0, 1001: 4, 1002: 2, 1003: 11, 1004: 15, 1005: 5, 1006: 19}
+    data = table(core + O["chan_map"], "chan_get", 0xc0, 0x58, list(kinds))
+    for n, x in enumerate(kinds.values()): mu.mem_write(data + n * 0xc0 + O["chan_type"], struct.pack("<H", x))
+    user = table(core + O["user_map"], "user_get", 0x90, 0x28, [5, OWNER, 7]) + 0x90
+    def shared_text(at, s): b = s.encode(); p = alloc(len(b) + 16); w(p, 1); w(p + 8, 1); mu.mem_write(p + 16, b); w(at, p); w(at + 8, len(b))
+    shared_text(user + 0x18, "saumon_42")
+    size = O["read_entry"]; groups = alloc(4 * size + 20) + 4 * size; mu.mem_write(groups, b"\xff\x22\x80\x33" * 5); entry = groups - 2 * size; w(groups - 4 * size, 99); w(entry, ID)
+    for i, x in enumerate((groups, 3, 1, 2)): w(core + O["read_map"] + 8 * i, x)
+    channels, roles, language = alloc(16 * 8), alloc(0x40), alloc(16); mu.mem_write(language, b"pt-BR")
+    for i, x in enumerate([*kinds, 4242]): w(channels + 16 * i, 1); w(channels + 16 * i + 8, x)  # the last one is not known
+    w(roles + 0x28, 13)
+    def fill():
+        w(entry + O["srv_owner"], OWNER); mu.mem_write(entry + O["srv_boosts"], struct.pack("<II", 1, 7)); w(entry + O["srv_members"], 1); w(entry + O["srv_members"] + 8, 807)
+        w(entry + O["srv_joined"], 1); w(entry + O["srv_joined"] + 8, 1600000000123); w(entry + O["srv_roles"], roles); w(entry + O["srv_channels"], channels); w(entry + O["srv_channels"] + 8, 8)
+        for i, x in enumerate((8, language, 5)): w(entry + O["srv_locale"] + 8 * i, x)
+    fill(); closure = alloc(0x50); w(closure + O["tip_server"], ID); log, answer = [], [None]
+    # the patched instruction gives our copy of the table
+    mu.emu_start(B + O["tip_lea"], B + O["tip_lea"] + 7, count=1); ours, theirs = ([q(t + 8 * i) for i in range(6)] for t in (R(UC_X86_REG_RDX), B + O["tip_table"]))
+    assert ours[:3] == theirs[:3] and ours[4] == ours[5] != theirs[4] and len({*ours, *theirs}) == 7 and ours[1:3] == [0x50, 8], (ours, theirs)
+    def lock(): assert [R(ARG[1]), R(ARG[2])] == [closure + O["tip_client"], loc]; w(R(ARG[0]), state); log.append("lock"); return R(ARG[0])
+    handlers[B + O["act_lock"]] = lock; handlers[B + O["act_unlock"]] = lambda: log.append("unlock" if q(R(ARG[0])) == state else "wrong guard") or 0
+    def native():
+        assert [R(r) for r in ARG[1:]] == [closure, 0x22, 0x33]; log.append("native"); o = R(ARG[0])
+        if answer[0] is None: w(o, 0); return o
+        return element(answer[0])
+    handlers[theirs[4]] = native; handlers[theirs[0]] = lambda: log.append("freed") or 0
+    def show(slot=5):
+        seen[:] = [None]; log.clear(); o = alloc(32); assert call(ours[slot], o, closure, 0x22, 0x33) == o
+        column = seen[-1] if isinstance(seen[-1], bytes) else None
+        if column: assert q(o) == len(seen) - 1
+        return column, [x[1] for x in seen if isinstance(x, tuple)], q(o)
+    def count(d): n = struct.unpack_from("<Q", d, 0x80)[0]; return n if n <= 2 else children(d)
+    created = (ID >> 22) + 1420070400000
+    assert show() == (None, [], 0) and log == ["native"]  # no mod: Discord's own answer, nothing is read
+    call(E["t_details"], 0, 8); expected = ["owner=saumon_42.", "created=@%d." % created, "joined=@1600000000123.", "members=807.", "channels=4.", "roles=12.", "boosts=7.", "language=<pt-BR>."]
+    column, lines, _ = show(); print("  ", *lines); assert lines == expected and count(column) == 8 and log == ["lock", "unlock", "native"]
+    assert all(x[0] == 15 and x[2] == loc for x in seen if isinstance(x, tuple)); kept = heap[0]
+    answer[0] = "Discord's own lines"; column, lines, _ = show(3); assert lines == expected and count(column) == 9 and seen[1] == answer[0] and log == ["lock", "unlock", "native", "freed"]
+    disp, direc = (struct.unpack("<I", mu.mem_read(B + O[n] + 0x31, 4))[0] for n in ("page_flex", "page_col")); style = q(struct.unpack_from("<Q", column, 8)[0] + 0x448)
+    assert [mu.mem_read(style + x, 1)[0] for x in (disp, direc)] == [1, 1]
+    shared_text(user + 0x30, "Saumon \u00e9 \U0001f41f"); assert show()[1][0] == "owner=Saumon \u00e9 \U0001f41f."  # the display name, when there is one
+    call(E["t_details"], 3, 2); assert show()[1] == ["members=807.", "channels=4."]; call(E["t_details"], 0, 8)
+    # nothing known, or nothing to say: no line, and Discord's own answer still there
+    w(entry + O["srv_owner"], 6); mu.mem_write(entry + O["srv_boosts"], struct.pack("<II", 0, 7)); w(entry + O["srv_members"], 0); w(entry + O["srv_joined"], 0); w(roles + 0x28, 1); w(entry + O["srv_channels"] + 8, 0); w(entry + O["srv_locale"], -1)
+    column, lines, _ = show(); assert lines == expected[1:2] and count(column) == 2; fill(); mu.mem_write(language, b"en-US"); assert show()[1][-1] == "boosts=7."
+    w(closure + O["tip_server"], ID + 1); column, lines, _ = show(); assert not lines and count(column) == 1 and log == ["lock", "unlock", "native"]
+    call(E["t_details"], 0, 0); assert show()[0] is None and log == ["native"]
+    for f in (B + O["act_lock"], B + O["act_unlock"], theirs[4], theirs[0]): del handlers[f]
+    print("tooltip of a server: owner, dates, counts, language, order, nothing to say, no mod: OK")
+if O["tip_lea"]: details_test()
+else: print("nothing can be added to the tooltips of the servers in this version")
+
 # ---- typing notices. Discord's own code decides, from the text; the call that reaches it is the patched one.
 def typing_test():
     state, txt, sp = alloc(0x40), text("salut")[0], STACK + 0x180000
@@ -425,11 +499,6 @@ else: print("no small buttons above the server list for this version")
 
 # ---- buttons next to the microphone. Discord's own code makes the component, the row of buttons and the buttons.
 def account_test():
-    # the name of a component is a String: Discord's allocator is Windows' heap
-    pe.parse_data_directories([1]); heap_calls = {b"GetProcessHeap": lambda: 1, b"HeapAlloc": lambda: alloc(R(ARG[2])), b"HeapFree": lambda: 1, b"HeapReAlloc": lambda: grown(R(ARG[2]), R(ARG[3]))}
-    def grown(old, n): new = alloc(n); mu.mem_write(new, bytes(mu.mem_read(old, n))); return new
-    for i in (i for e in pe.DIRECTORY_ENTRY_IMPORT for i in e.imports if i.name in heap_calls):
-        t = TRAP + 0x8000 + 16 * len(handlers); handlers[t] = heap_calls[i.name]; w(i.address, t)
     ROW, MIC, NODE = 0x1110, 0x2220, 0x3330; log, parts = [], []
     handlers[B + O["node_new"]] = lambda: NODE
     handlers[B + O["row_child"]] = lambda: log.append(("child", R(ARG[0]), R(ARG[1]))) or R(ARG[0])

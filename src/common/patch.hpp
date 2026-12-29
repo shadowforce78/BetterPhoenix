@@ -34,6 +34,7 @@ namespace bp
         uint64_t app, app_borrow; // gpui's App and the state of its RefCell, saved each time the server list is drawn
         uint64_t view;            // the two 32 bit numbers of the view that draws it: they lead to the account in use
         uint8_t quiet;            // 1: Discord must not tell the others that we are typing
+        uint64_t tooltip;         // our copy of the table of the closure that fills the tooltip of a server
     };
 
     struct Hooks
@@ -43,9 +44,10 @@ namespace bp
         bool themes;              // Cave::themes is ready
         uint64_t account;         // buttons next to the microphone one, 0 = none
         uint64_t top;             // buttons above the server list, 0 = none
+        bool tooltip;             // Cave::tooltip is ready
     };
 
-    constexpr int kMaxPatches = 28; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for typing
+    constexpr int kMaxPatches = 29; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for the tooltips, 1 for typing
     constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes", kModsName[] = "Mods";
     static_assert(sizeof(Cave) <= 4096 && sizeof kPageName <= sizeof(Cave::name));
     constexpr size_t kStubBytes = 272;
@@ -129,6 +131,8 @@ namespace bp
             add(o.row_append, {0xe8}, {0xe8}, 5, stubs + 192);
         if (h.top && o.rail_call)
             add(o.rail_call, {0xe8}, {0xe8}, 5, stubs + 256);
+        if (h.tooltip && o.tip_lea)
+            add(o.tip_lea, {0x48, 0x8d, 0x15}, {0x48, 0x8b, 0x15}, 7, cave + offsetof(Cave, tooltip));
         if (o.typing_call)
         {
             // typing: cmp byte [quiet], 0 ; je + ; mov dl, 1 ; xor r9d, r9d ; + jmp to the original.
