@@ -121,7 +121,8 @@ names = [n for n in "timestamp image_size loop_lea loop_cmp loop_end table table
          "act_session act_client act_id act_second act_lock act_unlock act_state act_read act_key act_set "
          "page_mods page_mods_label page_mods_case page_mods_load page_load page_mods_section page_menu_lea row_append row_child node_new node_component node_push typing_call typing_due read_now read_collect read_notify read_send read_free read_map read_entry rail_call div_full div_min div_fixed div_center div_pad tip_lea tip_table tip_client tip_server srv_owner srv_boosts srv_locale srv_members srv_joined srv_roles srv_channels chan_map chan_get chan_type user_map user_get panel_call text_cut div_style st_size st_least st_grow st_shrink st_basis st_padding st_align "
          "menu_call menu_rows menu_grow menu_item menu_guild menu_user srv_people person_size person_id person_roles role_size role_name role_perms role_pos "
-         "room_call room_clean room_id room_app chan_guild chan_parent chan_rules".split()]
+         "room_call room_clean room_id room_app chan_guild chan_parent chan_rules "
+         "split_call split_refuse split_submit split_window split_editor split_read split_text split_update split_change split_type split_paste split_long".split()]
 v = alloc(4 * len(names)); mu.mem_write(v, struct.pack("<%dI" % len(names), *[O[n] for n in names])); P = alloc(4096)
 # Discord fills its theme table at startup from the embedded JSON; done here in Python
 if O["theme_table"]:
@@ -132,7 +133,7 @@ if O["theme_table"]:
         mu.mem_write(a + 0x60, struct.pack("<%dI" % O["theme_colors"], *[int(c[1:], 16) for c in x["colors"].values()])); mu.mem_write(a + O["theme_size"] - 4, bytes([t]))
 size = call(E["t_patch_size"]); stubs, cave = CAVE, CAVE + 0x1000
 puzzle = alloc(16); mu.mem_write(puzzle, struct.pack("<III", *map(icons.index, ("PuzzlePiece", "PaintPalette", "Wrench"))))
-count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["tip_lea"]) + bool(O["panel_call"]) + bool(O["menu_call"]) + bool(O["room_call"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
+count = call(E["t_setup"], v, B, cave, stubs, P, puzzle, len(icons), count=50000000) & 0xffffffff; assert count == 6 + 7 * bool(O["page_call"]) + 3 * bool(O["page_alt"]) + 4 * bool(O["page_mods"]) + 5 * bool(O["theme_table"]) + bool(O["row_append"]) + bool(O["rail_call"]) + bool(O["tip_lea"]) + bool(O["panel_call"]) + bool(O["menu_call"]) + bool(O["room_call"]) + 2 * bool(O["split_call"]) + bool(O["typing_call"]), string(call(E["t_why"]), 80)
 for i in range(count):
     b = bytes(mu.mem_read(P + i * size, size)); rva, n, mask = struct.unpack_from("<IBB", b); exp, new = b[6:24], b[24:42]
     cur = bytes(mu.mem_read(B + rva, n)); assert cur[:mask] == exp[:mask]; mu.mem_write(B + rva, new[:n]); print("  patch %x : %s -> %s" % (rva, cur.hex(), new[:n].hex()))
@@ -585,6 +586,89 @@ def panel_test():
     assert show() == []; del handlers[B + O["text_cut"]], handlers[B + O["page_child"]]; print("above the microphone: place, texts, buttons, click, 3 panels at most, removal: OK")
 if O["panel_call"]: panel_test()
 else: print("no lines above the microphone for this version")
+
+# ---- long messages. The end of Discord's own "Enter" runs, from the place where the text is too long; what it does before is
+# replaced by a few instructions that go to that same place when the text we have put in the box is too long.
+def split_test():
+    pane, frame, ctx, app, state, window = alloc(O["split_editor"] + 16), STACK + 0x100000, alloc(0x20), alloc(0x40), alloc(0x100), 0x1234
+    w(pane, 1); w(pane + 8, 77); w(pane + O["split_editor"], 9 | 3 << 32); w(ctx, app); w(frame + O["split_window"], window); refusal = alloc(24)
+    submit, check, code, size = B + O["split_submit"], TRAP + 0x40, B + O["split_call"] - 46, lambda s: len(s.encode("utf-16-le")) // 2
+    sent, seen, accept, longer, closures = [], [], [True], [size], []; limit = 2000
+    def box(s=None):
+        p = state + O["split_text"]
+        if s is None: return string(q(p), q(p + 8))
+        a, n = text(s); w(p, a); w(p + 8, n)
+    def read(): assert R(ARG[0]) == app + 0x28 and R(ARG[1]) == 9 and R(ARG[2]) == 3; return state
+    def update():
+        sp = R(UC_X86_REG_RSP); c = q(sp + 0x28); s = q(c)
+        assert (R(ARG[0]), R(ARG[1]), q(sp + 0x30)) == (app, pane + O["split_editor"], B + O["split_change"]) and string(R(ARG[2]), R(ARG[3])).endswith("::RichTextState")
+        assert q(s) == 0 and q(c + 8) == R(ARG[1]) and not mu.mem_read(q(c + 16), 1)[0]; box(string(q(s + 8), q(s + 16))); closures.append(1); return 0
+    def enter():  # what Discord decides: too long, sent, or kept in the box
+        assert R(ARG[0]) == pane and R(ARG[1]) & 255 == 0 and R(ARG[2]) == window and R(ARG[3]) == ctx and R(UC_X86_REG_RSP) & 15 == 8
+    def decide():
+        s = box()
+        if longer[0](s) > limit: seen.append(size(s)); return 1
+        if accept[0]: sent.append(s); box("")
+        return 0
+    imm = lambda op, v: bytes.fromhex(op) + struct.pack("<Q", v)
+    # push rbp, rbx, r15 ; sub rsp, 0x20 ; rbp, rbx, r15, rcx as Discord has them ; call check ; if too long: go through the real code
+    body = imm("48 bd", frame) + imm("48 bb", ctx) + imm("49 bf", pane) + imm("48 b8", check) + b"\xff\xd0\x84\xc0"
+    jump = imm("48 b9", refusal) + imm("48 b8", code) + b"\xff\xe0"
+    done = b"\x48\x83\xc4\x20\x41\x5f\x5b\x5d\xc3"
+    saved = bytes(mu.mem_read(submit, 0x80)); native = b"\x55\x53\x41\x57\x48\x83\xec\x20" + body + b"\x74" + bytes([len(jump)]) + jump; assert len(native + done) < 0x80
+    after = B + O["split_call"] + 5; windows = []
+    handlers[check] = decide; handlers[submit] = enter; handlers[B + O["split_read"]] = read; handlers[B + O["split_update"]] = update
+    handlers[B + O["split_refuse"]] = lambda: windows.append((R(ARG[0]), q(R(ARG[1])), q(R(ARG[1]) + 8), R(ARG[2]))) or 0
+    def leave():  # the end of the real code. A nested call: back to our few instructions
+        mu.reg_write(UC_X86_REG_RIP, submit + len(native) if R(UC_X86_REG_RSP) != top else out)
+    handlers[after] = leave; top, out = STACK + 0x180000, TRAP + 0x60
+    def press(s):
+        sent.clear(); seen.clear(); windows.clear(); box(s); w(refusal, size(s)); w(refusal + 8, limit)
+        for r, v in ((UC_X86_REG_RSP, top), (UC_X86_REG_RBP, frame), (UC_X86_REG_RBX, ctx), (UC_X86_REG_R15, pane), (UC_X86_REG_RCX, refusal)): mu.reg_write(r, v)
+        mu.mem_write(submit, native + done); mu.ctl_flush_tb(); mu.emu_start(code, out, count=80000000); mu.mem_write(submit, saved)
+        assert R(UC_X86_REG_RIP) == out and R(UC_X86_REG_RSP) == top and R(UC_X86_REG_RBP) == frame
+        return [size(x) for x in sent]
+    words = lambda n: " ".join("salmon%d" % i for i in range(n))
+    whole = words(1200); assert press(whole) == [] and windows == [(pane, size(whole), 2000, ctx)] and box() == whole and not closures  # no mod: Discord's window
+    call(E["t_split"], 5); r = press(words(600)); assert len(r) == 3 and max(r) <= 2000 and " ".join(sent) == words(600) and box() == "" and not windows
+    # more than five: the rest stays in the box, then one message for each press
+    long, all_ = words(2500), []; r = press(long); assert len(r) == 5 and not windows; all_ += sent; left = box(); assert left and " ".join(all_ + [left]) == long
+    while size(left) > limit: assert len(press(left)) == 1 and not windows; all_ += sent; left = box()
+    assert left and " ".join(all_ + [left]) == long and len(all_) > 7; assert len(press(words(600))) == 3  # another text: as before
+    call(E["t_split"], 2); assert len(press(words(1200))) == 2 and box(); call(E["t_split"], 5)
+    # mentions that are longer once sent: shorter pieces. Far too long whatever we do: Discord's window, and the text is still there
+    longer[0] = lambda s: size(s) + 700; assert len(press(words(400))) == 4 and len(seen) == 2 and " ".join(sent) == words(400) and box() == ""
+    longer[0] = lambda s: 9999; assert press(words(600)) == [] and len(windows) == 1 and box() == words(600); longer[0] = size
+    # Discord keeps the text, as in slow mode: nothing is lost, and nothing more is said
+    accept[0] = False; assert press(words(600)) == [] and not windows and box() == words(600); accept[0] = True
+    assert press("/nick " + words(600)) == [] and len(windows) == 1 and box() == "/nick " + words(600)
+    for start in ("// ", "/* ", "/usr/bin ", "/\n"):  # code and paths are not commands
+        r = press(start + words(600)); assert len(r) == 3 and not windows and " ".join(sent) == start + words(600) and box() == "", (start, r)
+    for start in ("/nick\n", "/\u00e9quipe ", " /nick ", "s/a/b ", "+:fish: "): assert press(start + words(600)) == [] and len(windows) == 1 and box() == start + words(600), start
+    w(refusal, 0); call(E["t_split"], 0); assert press(words(600)) == [] and len(windows) == 1 and box() == words(600)
+    for f in (check, submit, after) + tuple(B + O["split_" + x] for x in ("read", "update", "refuse")): del handlers[f]
+    # a long text that is pasted. Discord's own code counts it, and turns it into a file above 4000 units: not when we split, up to 40000
+    def pasted(s):
+        p, n = text(s); mu.reg_write(UC_X86_REG_RSP, top); mu.reg_write(ARG[0], p); mu.reg_write(ARG[1], n)
+        mu.emu_start(B + O["split_paste"], B + O["split_paste"] + 5, count=80000000); assert R(UC_X86_REG_RSP) == top and R(UC_X86_REG_RIP) == B + O["split_paste"] + 5
+        return R(UC_X86_REG_RAX) & 255
+    sizes = ("salut", "a" * 4000, "a" * 4001, "\u00e9" * 8000, "\U0001f41f" * 20000, "a" * 40001)
+    assert [pasted(x) for x in sizes] == [0, 0, 1, 1, 1, 1]
+    call(E["t_split"], 5); assert [pasted(x) for x in sizes] == [0, 0, 0, 0, 0, 1]; call(E["t_split"], 0); assert pasted("a" * 8000) == 1
+    # and Discord's own closure takes our text as it is
+    f = q(B + O["split_change"] + 24)
+    if mu.mem_read(f, 1) == b"\xe9": f = target(f)
+    mem = bytes(mu.mem_read(f, 0x100)); i = mem.index(b"\x66\x0f\x74\x05"); kind = f + i + 8 + struct.unpack_from("<i", mem, i + 4)[0]
+    calls = [f + k + 5 + struct.unpack_from("<i", mem, k + 1)[0] for k in range(i, 0xc0) if mem[k] == 0xe8 and mem[k + 4] in (0, 0xff, 5, 6, 0xfa, 0xfb, 0xfc)]
+    table, closure, s, flag, got = alloc(0x40), alloc(24), alloc(24), alloc(8), []; name = TRAP + 0x50; w(table + 0x18, name)
+    p, n = text("été 🐟"); w(s, 0); w(s + 8, p); w(s + 16, n); w(closure, s); w(closure + 8, pane); w(closure + 16, flag)
+    handlers[name] = lambda: mu.mem_write(R(ARG[0]), bytes(mu.mem_read(kind, 16))) or R(ARG[0])
+    for x in calls: handlers[x] = lambda: got.append((R(ARG[0]), R(ARG[1]))) or (got.append((q(R(ARG[1])), string(q(R(ARG[1]) + 8), q(R(ARG[1]) + 16)))) if R(ARG[0]) == state else None) or R(ARG[0])
+    call(f, closure, state, table, ctx); assert len(calls) == 3 and got[2] == (0, "été 🐟") and mu.mem_read(flag, 1) == b"\1", (calls, got)
+    for x in calls + [name]: del handlers[x]
+    print("long messages: split, five at most, then one by one, mentions, slow mode, commands, off, pasted text: OK")
+if O["split_call"]: split_test()
+else: print("long messages cannot be split in this version")
 
 # ---- menu of a member. Discord's own code makes the look of a row, grows the list, and says what the roles allow.
 def menu_test():

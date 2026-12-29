@@ -109,6 +109,12 @@ namespace bp
         uint32_t room_id = 0, room_app = 0;       // from rbp in that function: the id of the channel, and the app
         uint32_t chan_guild = 0, chan_parent = 0; // in a channel: { 1, id }
         uint32_t chan_rules = 0;                  // null, or { counts, room, pointer, count } of { id, allowed, denied, 0 for a role }
+        // Long messages. Optional too: split_call is 0 without it.
+        uint32_t split_call = 0, split_refuse = 0;                    // in split_submit, where the text is too long: (pane, { length, limit, limit < 2001 }, context)
+        uint32_t split_submit = 0, split_window = 0;                  // what Enter does: (pane, ask, window, context) ; from rbp in there: the window
+        uint32_t split_editor = 0, split_read = 0, split_text = 0;    // in a pane: the text box ; (app + 0x28, two numbers of the box) -> it ; in it: { pointer, length }
+        uint32_t split_update = 0, split_change = 0, split_type = 0;  // (app, box, type, 54, closure, its table) ; table of the closure that replaces the text ; name of the type
+        uint32_t split_paste = 0, split_long = 0;                     // when a text is pasted: asks whether it becomes a file ; (text, length) -> more than 4000 units
         std::vector<std::string> icons;
     };
 
@@ -191,6 +197,11 @@ namespace bp
                 o = p;
             else
                 std::swap(err_, room_err_);
+            p = o;
+            if (splitting(p))
+                o = p;
+            else
+                std::swap(err_, split_err_);
             return true;
         }
         const std::string &error() const { return err_; }
@@ -211,6 +222,7 @@ namespace bp
         const std::string &panel_error() const { return panel_err_; }
         const std::string &menu_error() const { return menu_err_; }
         const std::string &channel_menu_error() const { return room_err_; }
+        const std::string &split_error() const { return split_err_; }
 
     private:
         struct Section
@@ -222,7 +234,7 @@ namespace bp
         size_t n_;
         uint64_t base_ = 0;
         std::vector<Section> sec_;
-        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_, panel_err_, menu_err_, room_err_;
+        std::string err_, page_err_, theme_err_, glass_err_, button_err_, activity_err_, account_err_, typing_err_, reading_err_, top_err_, details_err_, panel_err_, menu_err_, room_err_, split_err_;
         uint32_t compass_ = ~0u;
 
         bool fail(const std::string &m)
@@ -1755,6 +1767,86 @@ namespace bp
             o.tip_lea = lea;
             return true;
         }
+        // Long messages. One function gives the text of a message that could not be sent back to the box: it knows where the box is,
+        // how to read it and how to change it. What Enter does must agree on the first two, and must compare with 2000 or 4000.
+        bool splitting(Offsets &o)
+        {
+            const auto a = scan("48 8D 96 ?? ?? 00 00 4C 8B 45 ?? 49 8B 40 10 48 8D 4D ?? 48 89 41 10 F3 41 0F 6F 00 66 0F 7F 01 48 8D 45 ?? C6 00 00 48 89 4D ?? 48 89 55 ?? 48 89 45 ?? "
+                                "48 8D 05 ?? ?? ?? ?? 48 89 44 24 28 4C 89 7C 24 20 4C 8D 05 ?? ?? ?? ?? 41 B9 36 00 00 00 48 89 F9 E8");
+            if (a.size() != 1)
+                return fail("long messages: change of the text: " + count(a));
+            const uint32_t give = function(a[0]), box = get<uint32_t>(a[0] + 3), change = rel(a[0] + 51, 3, 7), type = rel(a[0] + 68, 3, 7), update = rel(a[0] + 84, 1, 5);
+            uint32_t replace = (uint32_t)(get<uint64_t>(change + 24) - base_);
+            if (get<uint8_t>(replace) == 0xe9)
+                replace = rel(replace, 1, 5);
+            const auto b = scan("48 8D 4F 28 8B 96 ?? ?? 00 00 44 8B 86 ?? ?? 00 00 C6 85 ?? ?? 00 00 01 E8", give, a[0]);
+            const auto c = scan("49 83 7C 24 ?? 00 0F 84", give, a[0]);
+            if (!give || b.size() != 1 || c.size() != 1 || get<uint32_t>(b[0] + 6) != box || get<uint32_t>(b[0] + 13) != box + 4 ||
+                str(base_ + type, 54) != "mana_gpui::components::rich_text::state::RichTextState")
+                return fail("long messages: unexpected text box: " + count(b) + ", " + count(c));
+            if (get<uint64_t>(change) || get<uint64_t>(change + 8) != 24 || get<uint64_t>(change + 16) != 8 || !at(replace) ||
+                scan("48 8B 01 48 8B 08 48 C7 00 FF FF FF FF 48 83 F9 FF 0F 84", replace, replace + 0x40).size() != 1)
+                return fail("long messages: unexpected change of the text");
+            const uint32_t read = rel(b[0] + 24, 1, 5), length = get<uint8_t>(c[0] + 4);
+
+            const auto d = scan("48 8B 41 10 48 8D 55 ?? 48 89 42 10 F3 0F 6F 01 66 0F 7F 02 B0 01 88 85 ?? ?? 00 00 88 85 ?? ?? 00 00 88 85 ?? ?? 00 00 4C 89 F9 49 89 D8 E8 ?? ?? ?? ?? 90 E9");
+            if (d.size() != 1)
+                return fail("long messages: refusal: " + count(d));
+            const uint32_t call = d[0] + 46, submit = function(call), refuse = rel(call, 1, 5);
+            const auto e = scan("55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ?? ?? 00 00 48 8D AC 24 80 00 00 00 48 C7 85 ?? ?? 00 00 FE FF FF FF 4C 89 CB 4D 89 C4 89 D6 49 89 CF", submit, submit + 0x40);
+            const auto f = scan("4C 89 A5 ?? ?? 00 00 4C 89 B5 ?? ?? 00 00 48 8B 0B 48 83 C1 28 41 8B 97 ?? ?? 00 00 45 8B 87 ?? ?? 00 00 E8", submit, call);
+            const auto g = scan("4D 8B 75 ?? 4D 8B 6D ??", submit, call);
+            if (!submit || e.size() != 1 || f.size() != 1 || g.size() != 1 || get<uint32_t>(f[0] + 24) != box || get<uint32_t>(f[0] + 31) != box + 4 ||
+                rel(f[0] + 35, 1, 5) != read || get<uint8_t>(g[0] + 7) != length || get<uint8_t>(g[0] + 3) + 8u != length)
+                return fail("long messages: unexpected submit: " + count(e) + ", " + count(f) + ", " + count(g));
+            // the window is the one that the other questions of this function use, just before
+            const uint32_t window = get<uint32_t>(f[0] + 3);
+            const auto h = scan("4C 89 F9 48 8B 95 ?? ?? 00 00 49 89 D8 E8 ?? ?? ?? ?? 90 E9", d[0] - 24, d[0]);
+            // Enter: (pane, window, context), and it asks
+            int enter = 0;
+            for (uint32_t x : scan("4D 89 C1 49 89 D0 B2 01 E9"))
+                enter += rel(x + 8, 1, 5) == submit;
+            if (h.size() != 1 || get<uint32_t>(h[0] + 6) != window || enter != 1)
+                return fail("long messages: unexpected window: " + count(h) + ", " + std::to_string(enter));
+            // Answer 5 is the refusal: third entry of the switch, which starts at 3
+            const auto i = scan("48 8D 48 FD 83 F8 03 BA 05 00 00 00 48 0F 4D D1 48 83 FA 09 0F 87 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 48 63 14 91 48 01 CA 48 8D 8D", submit, d[0]);
+            if (i.size() != 1 || rel(i[0] + 26, 3, 7) + get<int32_t>(rel(i[0] + 26, 3, 7) + 8) != d[0])
+                return fail("long messages: unexpected answers: " + count(i));
+            // and it is made after a comparison with the limit: 2000, or 4000 with Nitro
+            const auto j = scan("48 39 C7 0F 83 ?? ?? ?? ?? 48 81 FF D1 07 00 00 48 89 85 ?? ?? ?? ?? 48 89 BD ?? ?? ?? ?? 0F 92 85 ?? ?? ?? ?? 48 C7 85 ?? ?? ?? ?? 05 00 00 00");
+            const auto k = j.size() == 1 ? scan("48 89 F1 E8 ?? ?? ?? ?? 90 48 89 C7", j[0] - 0x20, j[0]) : j;
+            const uint32_t limit = k.size() == 1 ? rel(k[0] + 3, 1, 5) : 0;
+            if (!limit || scan("B9 A0 0F 00 00 B8 D0 07 00 00 48 0F 45 C1", limit, limit + 0x20).size() != 1)
+                return fail("long messages: unexpected limit: " + count(j) + ", " + count(k));
+            const uint32_t place[4] = {get<uint32_t>(j[0] + 19), get<uint32_t>(j[0] + 26), get<uint32_t>(j[0] + 33), get<uint32_t>(j[0] + 40)};
+            if (place[0] != place[3] + 8 || place[1] != place[3] + 16 || place[2] != place[3] + 24)
+                return fail("long messages: unexpected details of the refusal");
+
+            // A long text that is pasted becomes message.txt, and never reaches the box. The question is counted like the limit, and asked
+            // by the function that makes the name of the file and changes the same box.
+            const auto l = scan("48 83 EC 28 E8 ?? ?? ?? ?? 48 3D A1 0F 00 00 0F 93 C0 48 83 C4 28 C3");
+            const auto m = scan("4C 89 F1 4C 89 FA E8 ?? ?? ?? ?? 90", j[0] - 12, j[0]);
+            if (l.size() != 1 || m.size() != 1 || rel(l[0] + 4, 1, 5) != rel(m[0] + 6, 1, 5))
+                return fail("long messages: pasted text: " + count(l) + ", " + count(m));
+            uint32_t paste = 0;
+            int asked = 0;
+            for (uint32_t x : scan("E8 ?? ?? ?? ?? 90 84 C0 74 ?? 83 7D ?? 02 0F 85"))
+                if (rel(x, 1, 5) == l[0])
+                    paste = x, asked++;
+            const uint32_t clip = asked == 1 ? function(paste) : 0;
+            const auto name = clip ? scan("48 BA 6D 65 73 73 61 67 65 2E", paste, paste + 0x800) : m;
+            const auto put = clip ? scan("4C 8D 05 ?? ?? ?? ?? 41 B9 36 00 00 00 48 89 F9 E8", paste, paste + 0x800) : m;
+            const auto same = clip ? scan("48 8D 96 ?? ?? 00 00 48 8B 3F", paste, paste + 0x800) : m;
+            if (!clip || name.size() != 1 || put.size() != 1 || same.size() != 1 || function(name[0]) != clip || function(put[0]) != clip || rel(put[0], 3, 7) != type ||
+                rel(put[0] + 16, 1, 5) != update || get<uint32_t>(same[0] + 3) != box)
+                return fail("long messages: pasted text: " + std::to_string(asked) + ", " + count(name) + ", " + count(put) + ", " + count(same));
+
+            o.split_paste = paste, o.split_long = l[0];
+            o.split_refuse = refuse, o.split_submit = submit, o.split_window = window, o.split_editor = box, o.split_read = read, o.split_text = length - 8;
+            o.split_update = update, o.split_change = change, o.split_type = type;
+            o.split_call = call;
+            return true;
+        }
         // file of a core::panic::Location
         std::string_view location(uint32_t rva) const { return str(get<uint64_t>(rva), get<uint64_t>(rva + 8)); }
     };
@@ -1783,11 +1875,12 @@ namespace bp
                                                                         X(panel_call) X(text_cut) X(div_style) X(st_size) X(st_least) X(st_grow) X(st_shrink) X(st_basis) X(st_padding) X(st_align)                  \
                                                                             X(menu_call) X(menu_rows) X(menu_grow) X(menu_item) X(menu_guild) X(menu_user) X(srv_people) X(person_size) X(person_id) X(person_roles) \
                                                                                 X(role_size) X(role_name) X(role_perms) X(role_pos)                                                                                  \
-                                                                                    X(room_call) X(room_clean) X(room_id) X(room_app) X(chan_guild) X(chan_parent) X(chan_rules)
+                                                                                    X(room_call) X(room_clean) X(room_id) X(room_app) X(chan_guild) X(chan_parent) X(chan_rules) \
+                                                                                        X(split_call) X(split_refuse) X(split_submit) X(split_window) X(split_editor) X(split_read) X(split_text) X(split_update) X(split_change) X(split_type) X(split_paste) X(split_long)
 
     inline std::string to_text(const Offsets &o)
     {
-        std::string s = "betterphoenix 15\n";
+        std::string s = "betterphoenix 17\n";
         char b[96];
 #define X(f)                                \
     snprintf(b, sizeof b, #f " %x\n", o.f); \
@@ -1800,7 +1893,7 @@ namespace bp
     }
     inline bool from_text(const std::string &s, Offsets &o)
     {
-        if (s.rfind("betterphoenix 15\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
+        if (s.rfind("betterphoenix 17\n", 0) != 0 || s.size() < 4 || s.compare(s.size() - 4, 4, "end\n"))
             return false;
         std::map<std::string, uint32_t> v;
         o.icons.clear();

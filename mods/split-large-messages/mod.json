@@ -1,0 +1,8 @@
+{
+  "name": "Split Large Messages",
+  "version": "1.0.0",
+  "author": "SaumonDeLuxe",
+  "description": "A message that is too long is sent in several ones. After five messages, the rest stays in the text box for you to send.",
+  "api": 1,
+  "main": "index.js"
+}

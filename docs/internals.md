@@ -20,13 +20,14 @@ its window class is still `Zed::Window`. Four facts shape everything else:
 |---|---|
 | `src/loader/main.cpp` | finds Discord, runs the locator, loads the DLL |
 | `src/common/locate.hpp` | finds every address in `Discord.exe`, then cross-checks them |
-| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for the menu of a member, one for the menu of a channel, one for the lines above the microphone, one for typing |
+| `src/common/patch.hpp` | describes the patches: six for the buttons, fourteen for the three settings tabs, five for the themes, one for the account row, one for the top of the server list, one for the tooltips, one for the menu of a member, one for the menu of a channel, one for the lines above the microphone, one for typing, two for long messages |
 | `src/core/dllmain.cpp` | enters Discord and applies the patches |
 | `src/core/ui.cpp` | buttons |
 | `src/core/account.cpp` | buttons next to the microphone, lines above it, the *Share my activity* setting, and marking servers as read |
 | `src/core/media.cpp` | what plays on this computer, asked to Windows |
 | `src/core/details.cpp` | lines that mods add to the tooltips of the servers |
 | `src/core/member.cpp` | permissions, in the menu of a right click on a member or a channel |
+| `src/core/split.cpp` | sends a message that is too long in several ones |
 | `src/core/element.hpp` | layout of Discord's own elements, shared by the files that build some |
 | `src/core/glass.cpp` | the picture of a theme, behind Discord's window |
 | `src/core/page.cpp` | the *BetterPhoenix*, *Mods* and *Themes* tabs in the user settings: text and buttons |
@@ -231,6 +232,30 @@ first notice after turning it off goes out normally.
 The locator follows the answer up to the request: the code after a "yes" must come from `client/src/ops/typing.rs`, and
 start a task that uses the address `/channels/…/typing`. The byte is 1 as long as one running mod asks for it.
 
+## Long messages
+
+When Enter is pressed, one function (`chat/pane_submit.rs`) reads the text box, asks for a plan, and follows it: send, run a
+command, or refuse because the text is too long. The refusal calls a function that opens a window. That call is the first patch: a
+stub adds the window, which it reads in the frame of the caller, and jumps to `hook_refuse`.
+
+The hook cuts the text (`split_text`), puts the first piece in the text box, and calls the same function again. Discord then does
+everything it does for any message: checks, slow mode, replies, attachments, its own queue. It empties the box before it returns
+when the message is gone, which is how we know. Then comes the next piece, five times at most. The rest goes back to the box, and we
+only remember its last characters: a text that ends the same way, in the same channel, is sent one piece at a time.
+
+- The limit applies to the text once emoji and mentions are replaced, which can be longer than what is in the box. A piece that is
+  refused comes back to our hook, which only takes note of it: the piece is then made shorter.
+- If the box is not empty after a piece, Discord kept it: we stop, and put back everything that was not sent.
+- Nothing is sent if the text starts like a command: `/` and a name, but not `//` nor `/usr/bin`. No piece starts like that either, nor with `s/` or `+:`, which mean something for Discord.
+- A pasted text of more than 4,000 units never reaches the box: Discord makes `message.txt` out of it. The second patch is the question
+  it asks at that moment. `hook_paste` answers no while a mod splits messages, up to 40,000 units.
+- To replace the text we use the closure that Discord uses to give back a message that could not be sent. It copies the text.
+
+The locator starts from that closure: the type of the box is checked by its name, and the submit function must read the same box in the
+same way. The refusal must be the third answer of its switch, and the plan must make that answer after comparing with a limit of 2,000
+or 4,000. For a pasted text, the question must count like that plan does, and be asked by the function that writes the name
+of the file and changes the same box.
+
 ## Marking servers as read
 
 No patch here: `servers_read` calls the four functions that *Mark As Read* calls in the menu of a server, in the same order,
@@ -379,6 +404,7 @@ Python with `pefile` and `capstone` is enough. Scanning the 330 MB of code is mu
 |---|---|---|
 | `tests/host_test.cpp` | mod engine: isolation, limits, timers, storage, reload | yes |
 | `tests/css_test.cpp` | theme files: colours, cascade, variables, damaged files, `@import`, theme editor | yes |
+| `tests/split_test.cpp` | where long messages are cut, on chosen and random texts | yes |
 | `tests/locate_test.cpp` | address search on a real executable | no |
 | `tests/emulate.py` | compiled buttons, settings tab (clicks included), theme and activity code against Discord's own code, in the Unicorn emulator | no |
 
@@ -389,7 +415,7 @@ The last two need a copy of `Discord.exe`, which cannot be distributed. Run them
 pip install ziglang unicorn pefile capstone
 g++ -std=c++20 -O2 tests/locate_test.cpp -o /tmp/locate
 /tmp/locate Discord.exe /tmp/offsets.txt
-python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/account.cpp src/core/details.cpp src/core/member.cpp src/core/theme.cpp src/core/css.cpp
+python -m ziglang c++ -target x86_64-windows-gnu -O2 -std=c++20 -shared -o /tmp/ui_shim.dll tests/ui_shim.cpp src/core/ui.cpp src/core/page.cpp src/core/account.cpp src/core/details.cpp src/core/member.cpp src/core/split.cpp src/core/theme.cpp src/core/css.cpp
 python tests/emulate.py Discord.exe /tmp/offsets.txt /tmp/ui_shim.dll
 ```
 

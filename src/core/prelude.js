@@ -152,6 +152,15 @@
         },
     };
 
+    const messages = {
+        get canSplit() { return N.split() !== null; },
+        get split() { return N.split() || null; },
+        setSplit(count) {
+            if (count !== null && (!Number.isInteger(count) || count < 1)) throw new TypeError('setSplit needs a whole number, or null');
+            N.setSplit(count ?? 0);
+        },
+    };
+
     let waiting = [];
     const servers = {
         markAllRead() {
@@ -221,6 +230,7 @@
         activity: Object.freeze(activity),
         media: Object.freeze(media),
         typing: Object.freeze(typing),
+        messages: Object.freeze(messages),
         servers: Object.freeze(servers),
         storage: Object.freeze(storage),
     }));

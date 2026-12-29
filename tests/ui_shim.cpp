@@ -3,6 +3,7 @@
 #include "../src/core/details.hpp"
 #include "../src/core/member.hpp"
 #include "../src/core/page.hpp"
+#include "../src/core/split.hpp"
 #include "../src/core/theme.hpp"
 #include "../src/core/ui.hpp"
 #define X extern "C" __declspec(dllexport)
@@ -37,6 +38,8 @@ X int t_setup(const uint32_t *v, uint64_t base, bp::Cave *cave, uint8_t *stubs, 
     h.tooltip = details_known();
     h.menu = member_hook(g, base);
     h.room = channel_hook();
+    h.split = split_hook(g, base);
+    h.paste = paste_hook();
     return bp::make_patches(g, base, (uint64_t)cave, (uint64_t)stubs, h, stubs, p);
 }
 X uint32_t t_add(const char *l, size_t n, uint16_t i) { return ui_add(l, n, i); }
@@ -58,6 +61,7 @@ X uint64_t *t_themes() { return &g_cave->themes; }
 X int t_gradient() { return theme_gradient(); }
 X int t_refresh() { return theme_refresh(g_why); }
 X uint64_t *t_view() { return &g_cave->view; }
+X void t_split(int count) { split_set(count); }
 X void t_quiet(int v) { g_cave->quiet = (uint8_t)v; }
 X void t_details(int first, int count) // that many kinds, from the first one
 {

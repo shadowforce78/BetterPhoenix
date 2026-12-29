@@ -277,6 +277,20 @@ declare const phoenix: {
         /** Applies to every conversation, until the mod is disabled. Not kept between launches. Throws when not available. */
         setHidden(hidden: boolean): void;
     };
+    /** Messages that are too long for Discord. */
+    readonly messages: {
+        /** false: this version of Discord is not supported, and setSplit throws. */
+        readonly canSplit: boolean;
+        /** What this mod asked for. null: nothing. */
+        readonly split: number | null;
+        /**
+         * Sends a text that is too long in several messages, instead of saying so. One press of Enter sends count of them at most,
+         * from 1 to 5. The rest stays in the text box, and each press of Enter then sends one more. null: as without the mod.
+         * A long text that is pasted then goes to the text box, up to 40,000 characters, instead of becoming message.txt.
+         * When several mods ask for it, the lowest number counts. A mod never sees the text, and cannot send anything itself.
+         */
+        setSplit(count: number | null): void;
+    };
     /** JSON values kept between launches, 1 MB per mod. */
     readonly storage: {
         get<T = unknown>(key: string, fallback?: T): T;

@@ -124,6 +124,7 @@ struct Mod
     Clock::time_point deadline;
     bool dead = false; // arrete apres un depassement de temps
     bool quiet = false; // hides the typing notices
+    int split = 0;      // messages that one press of Enter may send when the text is too long, 0: does not ask for it
     bool clicked = false; // the user has just clicked one of its buttons: the only time it may mark servers as read
 
     void log(const char *level, const std::string &s) { P.log("[" + id + "] " + level + " : " + s); }
@@ -138,6 +139,21 @@ void set_quiet(Mod &m, bool quiet)
     m.quiet = quiet;
     mods += quiet ? 1 : -1;
     P.hide_typing(mods > 0);
+}
+// Long messages: the lowest number that a mod asks for. Mod thread only.
+void set_split(Mod &m, int count)
+{
+    static std::map<const Mod *, int> all;
+    if (m.split == count)
+        return;
+    if ((m.split = count))
+        all[&m] = count;
+    else
+        all.erase(&m);
+    int least = 0;
+    for (auto &[mod, n] : all)
+        least = least ? std::min(least, n) : n;
+    P.set_split(least);
 }
 // The tooltip of a server shows the lines of every mod, first come first served. Mod thread only.
 void set_details(Mod &m, std::vector<Detail> lines)
@@ -302,6 +318,22 @@ NATIVE(n_hide_typing)
     if (!P.hide_typing)
         return JS_ThrowPlainError(c, "typing notices cannot be hidden in this version of Discord");
     set_quiet(mod(c), JS_ToBool(c, a[0]));
+    return JS_UNDEFINED;
+}
+NATIVE(n_split)
+{
+    return P.set_split ? JS_NewInt32(c, mod(c).split) : JS_NULL;
+}
+NATIVE(n_set_split)
+{
+    double count = 0; // not an integer: a huge number would become a small one
+    if (!P.set_split)
+        return JS_ThrowPlainError(c, "long messages cannot be split in this version of Discord");
+    if (JS_ToFloat64(c, &count, a[0]))
+        return JS_EXCEPTION;
+    if (!(count >= 0 && count <= kMaxSplit))
+        return JS_ThrowRangeError(c, "setSplit needs a number from 1 to %d, or null", kMaxSplit);
+    set_split(mod(c), (int)count);
     return JS_UNDEFINED;
 }
 NATIVE(n_has_details) { return JS_NewBool(c, !!P.set_details); }
@@ -555,6 +587,7 @@ void unload(Mod &m)
         P.set_panel(p, nullptr);
     m.panels.clear();
     set_quiet(m, false);
+    set_split(m, 0);
     if (P.set_details)
         set_details(m, {});
     if (P.set_permissions)
@@ -683,7 +716,7 @@ bool load(Mod &m, bool only_info = false)
                    {"removeButton", n_remove, 1}, {"rain", n_rain, 3},         {"setTimer", n_set_timer, 2},
                    {"clearTimer", n_clear_timer, 1}, {"readStore", n_read_store, 0}, {"writeStore", n_write_store, 1},
                    {"activity", n_activity, 0}, {"setActivity", n_set_activity, 1},
-                   {"typing", n_typing, 0}, {"hideTyping", n_hide_typing, 1},
+                   {"typing", n_typing, 0}, {"hideTyping", n_hide_typing, 1}, {"split", n_split, 0}, {"setSplit", n_set_split, 1},
                    {"markRead", n_mark_read, 0}, {"hasDetails", n_has_details, 0}, {"setDetails", n_set_details, 1},
                    {"hasPermissions", n_has_permissions, 0}, {"setPermissions", n_set_permissions, 1},
                    {"hasPanels", n_has_panels, 0}, {"setPanel", n_set_panel, 4}, {"removePanel", n_remove_panel, 1}, {"players", n_players, 0}, {"media", n_media, 2}};

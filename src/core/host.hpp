@@ -56,6 +56,7 @@ enum class MediaCommand : uint8_t { kToggle, kNext, kPrevious };
 
 // A small line of text with buttons, above the microphone.
 constexpr size_t kMaxPanels = 3, kMaxPanelButtons = 5; // panels in total, buttons for each
+constexpr int kMaxSplit = 5; // messages that one press of Enter may send
 struct PanelButton
 {
     std::string label;
@@ -88,6 +89,8 @@ struct Platform
     std::function<void(const std::vector<Detail> &)> set_details;
     // the menu of a member; empty when it is not available. Null removes it. Must not block
     std::function<void(const PermissionsMenu *)> set_permissions;
+    // a text that is too long is sent in several messages, count at most; 0: off. Empty when it is not available. Must not block
+    std::function<void(int count)> set_split;
     // panels; both empty when this version of Discord has no place for them. id 0 adds one: the answer is its id, 0 when there is
     // no room. The buttons of a panel have the numbers that follow its id. No panel: removes it
     std::function<uint32_t(uint32_t id, const Panel *)> set_panel;

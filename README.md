@@ -34,7 +34,7 @@ The executable is not signed, so Windows or an antivirus may show a warning.
 ## Mods
 
 Each folder in `mods/` is a mod. Enable or disable them in the **Mods** tab of Discord's settings: it applies right away, and
-is kept for next time. The tab only puts `_` in front of the name of the folder, which you can also do by hand. Seven mods are included:
+is kept for next time. The tab only puts `_` in front of the name of the folder, which you can also do by hand. Eight mods are included:
 
 - `game-activity-toggle` adds a button next to the microphone that shows or hides the game you are playing. It is red
   while the game is hidden. Inspired by DevilBro's GameActivityToggle for BetterDiscord.
@@ -48,6 +48,10 @@ is kept for next time. The tab only puts `_` in front of the name of the folder,
   of their roles allows it. On a channel, it shows what is allowed and denied to each role or member. Inspired by Zerebos' PermissionsViewer for BetterDiscord.
 - `server-details` adds to the tooltip of a server: its owner, when it was created, when you joined, and how many members, channels,
   roles and boosts it has. Inspired by DevilBro's ServerDetails for BetterDiscord.
+- `split-large-messages` sends a message that is too long in several ones, instead of refusing it. One press of Enter sends five at
+  most; the rest stays in the text box, and each press of Enter then sends one more. A long text that you paste
+  goes to the text box too, instead of becoming a `message.txt` file (up to 40,000 characters). Inspired by DevilBro's SplitLargeMessages for BetterDiscord.
+  Several messages in a row can look like spam, to Discord and to others: use it with care.
 - `saumons` makes salmon rain over Discord, and is a good example to start from.
 
 To write your own, read **[Writing mods](docs/writing-mods.md)**. The short version:

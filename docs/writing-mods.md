@@ -209,6 +209,25 @@ It stays hidden as long as at least one mod asks for it, and comes back when the
 launches: save the user's choice in `phoenix.storage`, like `mods/invisible-typing`. A mod never learns that the user is
 typing, nor what.
 
+### `phoenix.messages`
+
+What happens when a message is too long for Discord: more than 2,000 characters, or 4,000 with Nitro.
+
+| Member | Notes |
+|---|---|
+| `canSplit` | `false` when this version of Discord is not supported |
+| `split` | what this mod asked for, or `null` |
+| `setSplit(count)` | sends the text in several messages. `count`, from 1 to 5, is how many one press of Enter may send. `null` turns it off |
+
+The text is cut between two paragraphs, else two lines, sentences or words, and a block of code is closed then opened again. What is
+left after `count` messages stays in the text box: each press of Enter then sends one more, so the user stays in control. If Discord
+keeps a piece, because of slow mode for example, everything that was not sent goes back to the box.
+
+Without a mod, Discord turns a pasted text of more than 4,000 characters into a file, `message.txt`. While a mod splits messages, that text
+goes to the text box instead, up to 40,000 characters.
+
+When several mods ask for it, the lowest number counts. A mod never sees the text, and cannot send a message itself. See `mods/split-large-messages`.
+
 ### `phoenix.ui.icons`
 
 The names of all usable Discord icons. To see them, run `console.log(phoenix.ui.icons)`: long messages are cut in the log
@@ -274,7 +293,8 @@ Mods are isolated so that installing one does not put an account at risk. Each m
 and:
 
 - has no network access, and no access to Discord's memory, messages or account. The only setting of the account it can
-  read or change is the one of `phoenix.activity`, and the only thing it can keep from being sent is the typing notice. The
+  read or change is the one of `phoenix.activity`, the only thing it can keep from being sent is the typing notice, and
+  the only thing it can change in what is sent is how a message that is too long is cut. The
   only action it can do for the user is `phoenix.servers.markAllRead`, during a click;
 - can only read files in its own folder, through `import` and `rain`;
 - is limited to 64 MB of memory;

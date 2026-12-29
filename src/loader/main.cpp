@@ -145,6 +145,8 @@ namespace
                         printf("No permissions in the menu of a member for this version: %s\n", l.menu_error().c_str());
                     if (!l.channel_menu_error().empty())
                         printf("No permissions in the menu of a channel for this version: %s\n", l.channel_menu_error().c_str());
+                    if (!l.split_error().empty())
+                        printf("Long messages cannot be split in this version: %s\n", l.split_error().c_str());
                     if (!l.details_error().empty())
                         printf("No server details for mods in this version: %s\n", l.details_error().c_str());
                     if (!l.glass_error().empty())

@@ -48,12 +48,14 @@ namespace bp
         uint64_t panel;           // lines above the microphone, 0 = none
         uint64_t menu;            // more rows in the menu of a member, 0 = none
         uint64_t room;            // more rows in the menu of a channel, 0 = none
+        uint64_t split;           // called when a message is too long, 0 = none
+        uint64_t paste;           // called when a text is pasted, to know whether it becomes a file. Goes with split
     };
 
-    constexpr int kMaxPatches = 32; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for the tooltips, 1 for the lines above the microphone, 1 for the menu of a member, 1 for the menu of a channel, 1 for typing
+    constexpr int kMaxPatches = 34; // 6 for the buttons, 7 + 3 + 4 for the settings tabs, 5 for the themes, 1 for the account row, 1 for the top of the server list, 1 for the tooltips, 1 for the lines above the microphone, 1 for the menu of a member, 1 for the menu of a channel, 1 for typing, 2 for long messages
     constexpr char kPageName[] = "BetterPhoenix", kAltName[] = "Themes", kModsName[] = "Mods";
     static_assert(sizeof(Cave) <= 4096 && sizeof kPageName <= sizeof(Cave::name));
-    constexpr size_t kStubBytes = 336;
+    constexpr size_t kStubBytes = 376;
 
     // returns the number of patches
     // base : adresse de l'exe ; cave / stubs : adresses des deux zones ; stub : contenu a ecrire dans la zone des relais
@@ -67,7 +69,7 @@ namespace bp
             memcpy(d, &v, 4);
         };
         // relais : jmp [rip+0] ; adresse
-        const std::pair<int, uint64_t> relays[] = {{0, h.row}, {16, h.text}, {32, h.draw}, {48, h.page}, {192, h.account}, {256, h.top}, {272, h.panel}, {288, h.menu}};
+        const std::pair<int, uint64_t> relays[] = {{0, h.row}, {16, h.text}, {32, h.draw}, {48, h.page}, {192, h.account}, {256, h.top}, {272, h.panel}, {288, h.menu}, {360, h.paste}};
         for (auto &[at, target] : relays)
         {
             static const uint8_t jmp[6] = {0xff, 0x25, 0, 0, 0, 0};
@@ -106,6 +108,12 @@ namespace bp
         memcpy(stub + 307, &o.room_id, 4);
         memcpy(stub + 314, &o.room_app, 4);
         memcpy(stub + 324, &h.room, 8);
+
+        // message too long: mov r9, [rbp+window] ; jmp [rip+0] ; address. That call only has three arguments
+        static const uint8_t window[13] = {0x4c, 0x8b, 0x8d, 0, 0, 0, 0, 0xff, 0x25};
+        memcpy(stub + 336, window, sizeof window);
+        memcpy(stub + 339, &o.split_window, 4);
+        memcpy(stub + 349, &h.split, 8);
 
         int n = 0;
         auto add = [&](uint32_t rva, std::initializer_list<uint8_t> old, std::initializer_list<uint8_t> neu, uint8_t len,
@@ -148,6 +156,8 @@ namespace bp
             add(o.menu_call, {0xe8}, {0xe8}, 5, stubs + 288);
         if (h.room && o.room_call)
             add(o.room_call, {0xe8}, {0xe8}, 5, stubs + 304);
+        if (h.split && o.split_call)
+            add(o.split_call, {0xe8}, {0xe8}, 5, stubs + 336), add(o.split_paste, {0xe8}, {0xe8}, 5, stubs + 360);
         if (h.tooltip && o.tip_lea)
             add(o.tip_lea, {0x48, 0x8d, 0x15}, {0x48, 0x8b, 0x15}, 7, cave + offsetof(Cave, tooltip));
         if (o.typing_call)

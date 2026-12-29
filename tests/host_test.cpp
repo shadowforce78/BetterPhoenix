@@ -16,7 +16,7 @@ static std::atomic<int> reads, tops, watched;
 static int drawn;
 static std::map<uint32_t, std::string> panels;
 static std::string orders;
-static int rains, asked = -1, hidden = -1;
+static int rains, asked = -1, hidden = -1, split = -1;
 static std::string problem = "?", details = "?", rights = "?";
 static std::vector<ModInfo> mods;
 static bool running(const std::string &id, bool want)
@@ -85,6 +85,7 @@ int main()
     fs::create_directories(m);
     fs::copy("mods/game-activity-toggle", m / "game-activity-toggle", fs::copy_options::recursive);
     fs::copy("mods/invisible-typing", m / "invisible-typing", fs::copy_options::recursive);
+    fs::copy("mods/split-large-messages", m / "split-large-messages", fs::copy_options::recursive);
     fs::copy("mods/read-all", m / "read-all", fs::copy_options::recursive);
     fs::copy("mods/server-details", m / "server-details", fs::copy_options::recursive);
     fs::copy("mods/permissions-viewer", m / "permissions-viewer", fs::copy_options::recursive);
@@ -108,6 +109,8 @@ int main()
     mk("attrape", "phoenix.ui.addServerButton({label:'attrape',async onClick(){try{await phoenix.servers.markAllRead()}catch(e){console.warn('ATTRAPE',e.message)}}});");
     mk("discret", "const t=phoenix.typing; console.log('CACHE',t.hidden); t.setHidden(true); t.setHidden(true); console.log('CACHE',t.hidden); try{t.setHidden(1)}catch(e){console.log('REFUS5',e.name)}"
                   "setTimeout(()=>{throw new Error('rate')},0)");
+    mk("coupe", "const s=phoenix.messages; console.log('COUPE',s.canSplit,s.split); s.setSplit(5); s.setSplit(2); console.log('COUPE',s.split);"
+                "for (const x of [0,-1,1.5,'2',undefined,6,2**40]) try{s.setSplit(x);console.log('ACCEPTE',x)}catch(e){console.log('REFUS6',e.name)}");
     mk("rate", "phoenix.typing.setHidden(true); throw new Error('non')");
     mk("activite", "const a=phoenix.activity; console.log('AVANT',a.shared); try{a.setShared('x')}catch(e){console.log('REFUS4',e.name)}"
                    "a.onChange(()=>{throw new Error('premier')}); const stop=a.onChange(s=>{console.log('APRES',s,a.shared); stop()});"
@@ -158,6 +161,7 @@ int main()
         }
     };
     p.hide_typing = [](bool h) { std::lock_guard g(mx); hidden = h; };
+    p.set_split = [](int n) { std::lock_guard g(mx); split = n; };
     p.mods_switched = [](const std::string &s) { std::lock_guard l(mx); problem = s; };
     p.icons = {"PuzzlePiece", "Star", "GameController", "Keyboard", "DoubleCheckmark", "CircleQuestion", "CheckmarkLarge", "Warning", "DoubleChevronSmallLeft", "Pause", "Play", "DoubleChevronSmallRight"};
     p.discord_version = "2.0.1";
@@ -271,6 +275,13 @@ int main()
     CHECK(shown("Show when I am typing") && quiet(true));
     host_enable("invisible-typing", false);
     CHECK(quiet(false));
+    // long messages: the lowest number that a mod asks for, 0 when none does
+    auto cut = [&](int v) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (split == v) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
+    CHECK(cut(2) && has("COUPE true null") && has("COUPE 2") && has("REFUS6 TypeError") && has("REFUS6 RangeError"));
+    fs::remove_all(m / "coupe");
+    CHECK(cut(5));
+    host_enable("split-large-messages", false);
+    CHECK(cut(0));
     // server details: the lines of every mod, one after the other, and nothing left behind
     auto lines = [&](const std::string &mine, const std::string &theirs) { for (int i = 0; i < 50; i++) { { std::lock_guard l(mx); if (details == mine + theirs || details == theirs + mine) return true; } std::this_thread::sleep_for(std::chrono::milliseconds(100)); } return false; };
     const std::string two = "✨ <roles> r|<boosts>|", all8 = "Owner: <owner>|Created: <created>|Joined: <joined>|Members: <members>|Channels: <channels>|Roles: <roles>|Boosts: <boosts>|Language: <language>|";
